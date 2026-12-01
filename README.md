@@ -23,8 +23,8 @@ Kyrn works offline over a local mesh and online over Nostr and the Kaspa network
 
 Download the latest APK from [GitHub Releases](https://github.com/LiBro-Society/kyrn-android/releases):
 
-- `kyrn-android-arm64.apk` for most modern Android phones (smaller download).
-- `kyrn-android-universal.apk` if you are unsure which architecture your phone uses.
+- [`kyrn-android-arm64.apk`](https://github.com/LiBro-Society/kyrn-android/releases/latest/download/kyrn-android-arm64.apk) for most modern Android phones (smaller download).
+- [`kyrn-android-universal.apk`](https://github.com/LiBro-Society/kyrn-android/releases/latest/download/kyrn-android-universal.apk) if you are unsure which architecture your phone uses.
 
 Release APKs are built twice from scratch in CI, checked for byte-for-byte reproducibility, attested by GitHub, and signed offline by the maintainer. The published release signing certificate SHA-256 fingerprint is:
 
