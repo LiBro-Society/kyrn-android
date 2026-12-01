@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Post card -->
+    <string name="l1_open_profile_of">Open profile of %1$s</string>
+    <string name="l1_handle_time">%1$s · %2$s</string>
+    <string name="l1_time_dot">· %1$s</string>
+    <string name="l1_open_photo">Open photo</string>
+    <string name="l1_tap_to_load_picture">Tap to load picture</string>
+    <string name="l1_play_video">Play video</string>
+    <string name="l1_video_length">%1$s · tap to play</string>
+    <string name="l1_tap_to_play">Tap to play</string>
+    <string name="l1_action_reply">Reply</string>
+    <string name="l1_action_repost">Repost</string>
+    <string name="l1_action_like">Like</string>
+    <string name="l1_action_tip">Tip in $KAS</string>
+    <string name="l1_action_share">Share</string>
+    <string name="l1_status_nearby">Sent offline</string>
+    <string name="l1_status_waiting">Queued offline</string>
+    <string name="l1_status_photo">Waiting to upload photo</string>
+    <string name="l1_badge_nearby">Nearby</string>
+    <string name="l1_tip_note_queued">Your %1$s $KAS tip is signed and sends when you’re online</string>
+    <string name="l1_tip_note_handed">Your %1$s $KAS tip is on its way</string>
+
+    <!-- Home -->
+    <string name="l1_open_menu">Open menu</string>
+    <string name="l1_offline_nearby">Offline · via nearby</string>
+    <string name="l1_offline">Offline</string>
+    <string name="l1_tab_following">Following</string>
+    <string name="l1_tab_for_you">For You</string>
+    <string name="l1_new_posts">New posts</string>
+    <string name="l1_feed_empty">Nothing here yet. Follow people to see what they post.</string>
+
+    <!-- Thread -->
+    <string name="l1_thread_title">Post</string>
+    <string name="l1_amount_kas">%1$s $KAS</string>
+    <string name="l1_stat_reposts">Reposts</string>
+    <string name="l1_stat_likes">Likes</string>
+    <string name="l1_stat_tips">in tips</string>
+    <string name="l1_reply_placeholder">Post your reply</string>
+    <string name="l1_reply_button">Reply</string>
+
+    <!-- Compose -->
+    <string name="l1_cancel">Cancel</string>
+    <string name="l1_post_button">Post</string>
+    <string name="l1_note_nearby_phone">No internet. Your post goes out through a phone nearby that has it.</string>
+    <string name="l1_note_offline">No internet. Your post is saved and goes out when you’re online, or when you meet someone who is.</string>
+    <string name="l1_compose_placeholder">What’s happening?</string>
+    <string name="l1_add_photo">Add photo</string>
+    <string name="l1_remove_photo">Remove photo</string>
+    <string name="l1_everyone_can_reply">Everyone can reply</string>
+
+    <!-- Profiles -->
+    <plurals name="l1_posts_count">
+        <item quantity="one">%1$d post</item>
+        <item quantity="other">%1$d posts</item>
+    </plurals>
+    <string name="l1_nearby_now">Nearby now</string>
+    <string name="l1_following">Following</string>
+    <string name="l1_followers">Followers</string>
+    <string name="l1_follow">Follow</string>
+    <string name="l1_action_message">Message</string>
+    <string name="l1_action_tip_profile">Tip in $KAS</string>
+    <string name="l1_tab_posts">Posts</string>
+    <string name="l1_tab_replies">Replies</string>
+    <string name="l1_tab_media">Media</string>
+    <string name="l1_profile_empty_posts">No posts yet.</string>
+    <string name="l1_profile_empty_replies">No replies yet.</string>
+    <string name="l1_profile_empty_media">No media yet.</string>
+    <string name="l1_tips_in_wallet">Tips go to your in-app wallet</string>
+    <string name="l1_edit_profile">Edit profile</string>
+    <string name="l1_copy_npub">Copy npub</string>
+    <string name="l1_save">Save</string>
+    <string name="l1_saving">Saving…</string>
+    <string name="l1_save_failed">Couldn’t save. Try again.</string>
+    <string name="l1_change_photo">Change photo</string>
+    <string name="l1_field_name">Name</string>
+    <string name="l1_field_about">About</string>
+    <string name="l1_use_wallet_address">Use my in-app wallet address</string>
+</resources>

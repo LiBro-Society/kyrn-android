@@ -1,0 +1,238 @@
+name: Android CI
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_tests:
+        description: Also run tests, lint and reproducible builds
+        type: boolean
+        default: false
+      run_own_tests:
+        description: Run app feature and core package unit tests
+        type: boolean
+        default: false
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+permissions:
+  contents: read
+
+env:
+  SETUP_JAVA_VERSION: 21.0.11+10.0.LTS
+
+jobs:
+  verify:
+    name: Test and lint
+    if: ${{ inputs.run_tests }}
+    timeout-minutes: 45
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Set up pinned JDK
+        uses: actions/setup-java@03ad4de0992f5dab5e18fcb136590ce7c4a0ac95 # v5
+        with:
+          distribution: temurin
+          java-version: ${{ env.SETUP_JAVA_VERSION }}
+
+      - name: Set up and validate Gradle
+        uses: gradle/actions/setup-gradle@3f131e8634966bd73d06cc69884922b02e6faf92 # v6.2.0
+
+      - name: Verify native library inputs
+        run: tools/arti-build/verify-checksums.sh
+
+      - name: Run unit tests
+        run: ./gradlew testDebugUnitTest
+
+      - name: Run lint
+        run: ./gradlew lintDebug
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: test-reports
+          path: |
+            **/build/test-results/
+            **/build/reports/tests/
+
+      - name: Upload lint results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: lint-results
+          path: "**/build/reports/lint-results-*.html"
+
+  own-tests:
+    name: Unit tests by package
+    if: ${{ inputs.run_own_tests }}
+    timeout-minutes: 25
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Set up pinned JDK
+        uses: actions/setup-java@03ad4de0992f5dab5e18fcb136590ce7c4a0ac95 # v5
+        with:
+          distribution: temurin
+          java-version: ${{ env.SETUP_JAVA_VERSION }}
+
+      - name: Set up and validate Gradle
+        uses: gradle/actions/setup-gradle@3f131e8634966bd73d06cc69884922b02e6faf92 # v6.2.0
+
+      - name: Run app feature unit tests
+        run: >
+          ./gradlew :app:testDebugUnitTest
+          --tests 'com.bitchat.android.kaspa.*'
+          --tests 'com.bitchat.android.feed.*'
+          --tests 'com.bitchat.android.circles.*'
+          --tests 'com.bitchat.android.shell.*'
+          --tests 'com.bitchat.android.gateway.*'
+          --tests 'com.bitchat.android.courier.*'
+          --tests 'com.bitchat.android.features.*'
+
+      - name: Archive app feature test reports
+        if: always()
+        run: |
+          mkdir -p app/build/package-reports/own
+          cp -r app/build/reports/tests/. app/build/package-reports/own/ 2>/dev/null || true
+          cp -r app/build/test-results/. app/build/package-reports/own/ 2>/dev/null || true
+
+      - name: Run core package unit tests
+        run: |
+          set +e
+          failed_pkgs=""
+          for pkg in favorites mesh model nostr protocol geohash onboarding service services identity ui wifiaware; do
+            echo "::group::Testing com.bitchat.android.${pkg}"
+            ./gradlew :app:testDebugUnitTest --tests "com.bitchat.android.${pkg}.*" --continue
+            status=$?
+            mkdir -p "app/build/package-reports/${pkg}"
+            cp -r app/build/reports/tests/. "app/build/package-reports/${pkg}/" 2>/dev/null || true
+            cp -r app/build/test-results/. "app/build/package-reports/${pkg}/" 2>/dev/null || true
+            if [ "$status" -ne 0 ]; then
+              echo "::error::Package com.bitchat.android.${pkg} failed (exit ${status})"
+              failed_pkgs="${failed_pkgs} ${pkg}"
+            fi
+            echo "::endgroup::"
+          done
+          if [ -n "$failed_pkgs" ]; then
+            echo "Failed packages:${failed_pkgs}"
+            exit 1
+          fi
+
+      - name: Upload test reports
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: package-test-reports
+          path: |
+            app/build/reports/tests/
+            app/build/package-reports/
+          retention-days: 7
+
+  build-debug:
+    name: Build debug APK
+    if: ${{ !inputs.run_own_tests }}
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Set up pinned JDK
+        uses: actions/setup-java@03ad4de0992f5dab5e18fcb136590ce7c4a0ac95 # v5
+        with:
+          distribution: temurin
+          java-version: ${{ env.SETUP_JAVA_VERSION }}
+
+      - name: Set up and validate Gradle
+        uses: gradle/actions/setup-gradle@3f131e8634966bd73d06cc69884922b02e6faf92 # v6.2.0
+
+      - name: Prepare fixed debug signing key (only if the secret exists)
+        env:
+          DEBUG_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+          DEBUG_KEYSTORE_PASSWORD_SECRET: ${{ secrets.DEBUG_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "$DEBUG_KEYSTORE_B64" ] && [ -n "$DEBUG_KEYSTORE_PASSWORD_SECRET" ]; then
+            echo "$DEBUG_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/ci-debug.keystore"
+            echo "DEBUG_KEYSTORE_FILE=$RUNNER_TEMP/ci-debug.keystore" >> "$GITHUB_ENV"
+            echo "DEBUG_KEYSTORE_PASSWORD=$DEBUG_KEYSTORE_PASSWORD_SECRET" >> "$GITHUB_ENV"
+          else
+            echo "No signing secret: default debug key"
+          fi
+
+      - name: Build debug APK
+        run: ./gradlew assembleDebug
+
+      - name: Upload debug APK
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Debug-apk
+          path: app/build/outputs/apk/debug/app-arm64-v8a-debug.apk
+          retention-days: 2
+
+  reproducible-build:
+    name: Reproducible release build ${{ matrix.replica }}
+    runs-on: ubuntu-24.04
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        replica: [a, b]
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Set up pinned JDK
+        uses: actions/setup-java@03ad4de0992f5dab5e18fcb136590ce7c4a0ac95 # v5
+        with:
+          distribution: temurin
+          java-version: ${{ env.SETUP_JAVA_VERSION }}
+
+      - name: Set up and validate Gradle
+        uses: gradle/actions/setup-gradle@3f131e8634966bd73d06cc69884922b02e6faf92 # v6.2.0
+        with:
+          cache-disabled: true
+
+      - name: Build canonical unsigned release
+        run: tools/reproducible-builds/build-in-container.sh "$RUNNER_TEMP/release-${{ matrix.replica }}"
+
+      - name: Upload build replica
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: reproducible-release-${{ matrix.replica }}
+          path: ${{ runner.temp }}/release-${{ matrix.replica }}/*
+          if-no-files-found: error
+
+  compare-reproducible-builds:
+    name: Compare release bytes
+    runs-on: ubuntu-24.04
+    needs: reproducible-build
+
+    steps:
+      - name: Checkout verification script
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Download replica A
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: reproducible-release-a
+          path: ${{ runner.temp }}/release-a
+
+      - name: Download replica B
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: reproducible-release-b
+          path: ${{ runner.temp }}/release-b
+
+      - name: Compare every canonical byte
+        run: tools/reproducible-builds/compare-release.sh "$RUNNER_TEMP/release-a" "$RUNNER_TEMP/release-b"

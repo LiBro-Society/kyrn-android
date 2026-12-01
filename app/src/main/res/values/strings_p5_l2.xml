@@ -1,0 +1,202 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Shared -->
+    <string name="l2_back">Back</string>
+    <string name="l2_close">Close</string>
+    <string name="l2_kas">$KAS</string>
+    <string name="l2_amount_kas">%1$s $KAS</string>
+    <string name="l2_offline_signed_online">No internet. It’s signed here and sends when you’re online.</string>
+    <string name="l2_offline_handed_nearby">No internet. It will go out as soon as it can.</string>
+    <string name="l2_checked_on_network">Checked on the Kaspa network</string>
+    <string name="l2_nearby_now">Nearby now</string>
+    <plurals name="l2_people_count">
+        <item quantity="one">%d person</item>
+        <item quantity="other">%d people</item>
+    </plurals>
+    <plurals name="l2_phones_count">
+        <item quantity="one">%d phone</item>
+        <item quantity="other">%d phones</item>
+    </plurals>
+
+    <!-- Search -->
+    <string name="l2_search_placeholder">Search people, #topics or posts</string>
+    <string name="l2_search_label">Search</string>
+    <string name="l2_search_clear">Clear search</string>
+    <string name="l2_search_people_nearby">People nearby</string>
+    <string name="l2_search_who_to_follow">Who to follow</string>
+    <string name="l2_search_follow">Follow</string>
+    <string name="l2_search_following">Following</string>
+    <string name="l2_search_open_profile">Open profile of %1$s</string>
+    <string name="l2_search_topics">Topics</string>
+    <string name="l2_search_posts">Posts</string>
+    <string name="l2_search_nothing">Nothing found for “%1$s”.</string>
+    <string name="l2_search_post_meta">%1$s %2$s · %3$s</string>
+
+    <!-- Alerts -->
+    <string name="l2_alerts_title">Alerts</string>
+    <string name="l2_alerts_tab_all">All</string>
+    <string name="l2_alerts_tab_mentions">Mentions</string>
+
+    <!-- Messages and requests -->
+    <string name="l2_messages_title">Messages</string>
+    <string name="l2_messages_empty">No messages yet. Start one with the new-message button.</string>
+    <string name="l2_alerts_empty">Nothing yet. Likes, replies and tips show up here.</string>
+    <string name="l2_messages_new">New message</string>
+    <string name="l2_requests_row_title">Message requests</string>
+    <string name="l2_requests_row_sub">From people you don’t follow</string>
+    <string name="l2_requests_title">Message requests</string>
+    <string name="l2_requests_explainer">They can’t see that you’ve read their message until you accept. Pictures and links stay hidden until then.</string>
+    <string name="l2_requests_accept">Accept</string>
+    <string name="l2_requests_delete">Delete</string>
+    <string name="l2_requests_none">No requests right now.</string>
+
+    <!-- Chat -->
+    <string name="l2_chat_empty">Say hi. Messages go straight to their phone when they’re nearby, and over the internet when not.</string>
+    <string name="l2_chat_pay_you_sent">You sent</string>
+    <string name="l2_chat_pay_they_sent">%1$s sent</string>
+    <string name="l2_chat_send_kas">Send $KAS</string>
+    <string name="l2_chat_message_hint">Message</string>
+    <string name="l2_chat_send">Send</string>
+    <string name="l2_status_delivered">Delivered</string>
+    <string name="l2_status_delivered_nearby">Delivered · nearby</string>
+    <string name="l2_status_via_nearby">Sent offline</string>
+    <string name="l2_status_on_its_way">Sending…</string>
+    <string name="l2_status_waiting">Queued offline</string>
+
+    <!-- Payment states (chat card, activity, detail sheet) -->
+    <string name="l2_pay_queued">Signed · sends when you’re online</string>
+    <string name="l2_pay_handed">Sent offline</string>
+    <string name="l2_pay_sent">Sent · waiting for the network</string>
+    <string name="l2_pay_accepted">Accepted</string>
+    <string name="l2_pay_confirmed">Confirmed</string>
+    <string name="l2_pay_failed">Didn’t go through</string>
+    <string name="l2_pay_received">Received</string>
+
+    <!-- Nearby -->
+    <string name="l2_nearby_title">Nearby</string>
+    <string name="l2_nearby_setup_title">Stay connected without internet</string>
+    <string name="l2_nearby_setup_text">Keep posting, messaging and tipping, even when there\'s no signal.</string>
+    <string name="l2_nearby_turn_on">Turn on Nearby</string>
+    <string name="l2_nearby_setup_note">Android will ask once to let the app find nearby devices. No location is used.</string>
+    <string name="l2_hub_online_title">Nearby is on</string>
+    <string name="l2_hub_online_text">You\'re online.</string>
+    <string name="l2_hub_offline_title">No internet here</string>
+    <string name="l2_hub_gateway_text">No internet here, but you\'re still connected.</string>
+    <string name="l2_hub_alone_text">You\'re offline. Everything will go out when you\'re back online.</string>
+    <string name="l2_people_nearby">People nearby</string>
+    <string name="l2_person_verified">Verified</string>
+
+    <!-- Wallet -->
+    <string name="l2_wallet_title">Wallet</string>
+    <string name="l2_balance">Balance</string>
+    <string name="l2_offline_balance">No internet · balance from %1$d min ago</string>
+    <string name="l2_wallet_send">Send</string>
+    <string name="l2_wallet_receive">Receive</string>
+    <string name="l2_backup_banner_title">Save your recovery words</string>
+    <string name="l2_backup_banner_text">If this phone is lost without them, the money is gone.</string>
+    <string name="l2_backup_banner_action">Back up now</string>
+    <string name="l2_activity">Activity</string>
+    <string name="l2_activity_line">%1$s · %2$s</string>
+    <string name="l2_recovery_words">Recovery words</string>
+    <string name="l2_backup_file">Backup file</string>
+
+    <!-- Payment detail sheet -->
+    <string name="l2_pay_step_out_signed">Signed on this phone</string>
+    <string name="l2_pay_step_out_sent">Sent to the network</string>
+    <string name="l2_pay_step_in_sent">Sent by them</string>
+    <string name="l2_pay_step_in_seen">Seen by the network</string>
+    <string name="l2_pay_step_accepted">Accepted</string>
+    <string name="l2_pay_step_confirmed">Confirmed</string>
+    <string name="l2_pay_note_queued">Waiting for internet. It goes out by itself.</string>
+    <string name="l2_pay_note_handed">It\'s on its way and may already be sent. No need to send it again.</string>
+    <string name="l2_pay_failed_title">Didn’t go through.</string>
+    <string name="l2_pay_failed_text">The coins it used were already spent elsewhere. Nothing left your wallet.</string>
+    <string name="l2_pay_retry">Send again</string>
+    <string name="l2_pay_tx">Transaction %1$s</string>
+    <string name="l2_pay_explorer">View on explorer</string>
+
+    <!-- Send and review -->
+    <string name="l2_send_title">Send $KAS</string>
+    <string name="l2_send_to">To</string>
+    <string name="l2_send_to_hint">Name, @handle or kaspa: address</string>
+    <string name="l2_send_scan">Scan QR code</string>
+    <string name="l2_send_amount">Amount</string>
+    <string name="l2_send_fee">Network fee</string>
+    <string name="l2_send_fee_line">Network fee %1$s</string>
+    <string name="l2_send_balance">Balance %1$s $KAS</string>
+    <string name="l2_send_short">Not enough $KAS for this amount.</string>
+    <string name="l2_send_review">Review</string>
+    <string name="l2_send_chip_max">Max</string>
+    <string name="l2_review_sending">You’re sending</string>
+    <string name="l2_review_to">To</string>
+    <string name="l2_review_address">Address</string>
+    <string name="l2_review_total">Total</string>
+    <string name="l2_review_send">Send %1$s</string>
+
+    <!-- Receive -->
+    <string name="l2_receive_title">Receive $KAS</string>
+    <string name="l2_receive_qr">QR code for your Kaspa address</string>
+    <string name="l2_receive_copy">Copy</string>
+    <string name="l2_receive_share">Share</string>
+    <string name="l2_receive_note">Only send Kaspa ($KAS) here. This address is also on your profile, so people can tip you.</string>
+
+    <!-- Recovery words -->
+    <string name="l2_gate_title">Show your recovery words?</string>
+    <string name="l2_gate_text">These 24 words open your wallet in any Kaspa app. Anyone who sees them can take your money. Make sure nobody is looking at your screen.</string>
+    <string name="l2_gate_show">Show words</string>
+    <string name="l2_gate_not_now">Not now</string>
+    <string name="l2_words_title">Recovery words</string>
+    <string name="l2_words_warning">Write these 24 words on paper, in this order. They open your wallet in any Kaspa app. Anyone who sees them can take your money. Screenshots are blocked on this screen.</string>
+    <string name="l2_words_done">I’ve written them down</string>
+    <string name="l2_words_first_address_note">This app uses only the first address from these words. If you also use them in another Kaspa wallet, coins on its other addresses won’t show here.</string>
+    <string name="l2_word_number">%1$d</string>
+
+    <!-- Back up account -->
+    <string name="l2_backup_title">Back up account</string>
+    <string name="l2_backup_head">One file for everything</string>
+    <string name="l2_backup_body">It holds your account and your wallet, locked with a password. Keep it somewhere safe that isn’t this phone.</string>
+    <string name="l2_backup_pw1">Password (at least 10 characters)</string>
+    <string name="l2_backup_pw2">Repeat password</string>
+    <string name="l2_hint_more_chars">%1$d more characters</string>
+    <string name="l2_hint_mismatch">Passwords don’t match</string>
+    <string name="l2_hint_good">Good to go</string>
+    <string name="l2_backup_restore">Messages still waiting offline that were locked to this phone can’t be opened after a restore. Everything else comes back.</string>
+    <string name="l2_backup_save">Save backup file</string>
+
+    <!-- Settings -->
+    <string name="l2_settings_title">Settings</string>
+    <string name="l2_settings_appearance">Appearance</string>
+    <string name="l2_theme_system">System</string>
+    <string name="l2_theme_dark">Dark</string>
+    <string name="l2_theme_light">Light</string>
+    <string name="l2_settings_general">General</string>
+    <string name="l2_pics_title">Load pictures automatically</string>
+    <string name="l2_pics_sub">Videos always wait for a tap.</string>
+    <string name="l2_tor_title">Use Tor</string>
+    <string name="l2_tor_sub">Slower. Hides your internet address from the servers you use.</string>
+    <string name="l2_settings_account">Account</string>
+    <string name="l2_edit_profile">Edit profile</string>
+    <string name="l2_back_up_account">Back up account</string>
+    <string name="l2_remove_account">Remove account from this phone</string>
+
+    <!-- Remove account -->
+    <string name="l2_remove_title">Remove account from this phone?</string>
+    <string name="l2_remove_text">This phone’s wallet holds %1$s $KAS. Save its backup first, or the money is lost.</string>
+    <string name="l2_remove_save">Save backup</string>
+    <string name="l2_remove_anyway">Remove anyway</string>
+
+    <!-- Tip and send sheet -->
+    <string name="l2_tip_title">Tip %1$s</string>
+    <string name="l2_tip_send_to_title">Send to %1$s</string>
+    <string name="l2_tip_fee">Network fee</string>
+    <string name="l2_tip_balance">Your balance</string>
+    <string name="l2_tip_cta">Tip %1$s</string>
+    <string name="l2_tip_send_cta">Send %1$s</string>
+    <string name="l2_tip_first_before">From now on, one tap on </string>
+    <string name="l2_tip_word">Tip</string>
+    <string name="l2_tip_first_after"> sends %1$s $KAS, with a few seconds to undo. Hold it to pick another amount.</string>
+    <string name="l2_tip_short">Not enough balance for %1$s $KAS.</string>
+    <string name="l2_tip_add">Add Kaspa</string>
+    <string name="l2_tip_wallet_app">Use wallet app</string>
+    <string name="l2_tip_smallest">Smallest tip is %1$s $KAS.</string>
+</resources>

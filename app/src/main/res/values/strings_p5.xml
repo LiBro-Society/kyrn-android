@@ -1,0 +1,275 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- App UI copy. -->
+    <string name="p5_theme_system">System</string>
+    <string name="p5_theme_dark">Dark</string>
+    <string name="p5_theme_light">Light</string>
+    <string name="p5_close">Close</string>
+    <string name="p5_back">Back</string>
+
+    <!-- Tab bar (icons only; these are the accessibility labels) -->
+    <string name="p5_tab_home">Home</string>
+    <string name="p5_tab_search">Search</string>
+    <string name="p5_tab_nearby">Nearby</string>
+    <string name="p5_tab_alerts">Alerts</string>
+    <string name="p5_tab_messages">Messages</string>
+    <string name="p5_tab_alerts_unread">Alerts, %1$d new</string>
+    <string name="p5_tab_messages_unread">Messages, %1$d unread</string>
+    <string name="p5_new_post">New post</string>
+    <string name="p5_open_menu">Open menu</string>
+    <string name="p5_close_menu">Close menu</string>
+    <string name="p5_refresh">Refresh</string>
+
+    <!-- Offline pill (only shown offline) -->
+    <string name="p5_offline">Offline</string>
+    <string name="p5_offline_via_nearby">Offline · via nearby</string>
+
+    <!-- Side menu -->
+    <string name="p5_menu_profile">Profile</string>
+    <string name="p5_menu_wallet">Wallet</string>
+    <string name="p5_menu_backup">Back up account</string>
+    <string name="p5_menu_settings">Settings</string>
+    <string name="p5_menu_balance">%1$s $KAS</string>
+    <string name="p5_menu_following">Following</string>
+    <string name="p5_menu_followers">Followers</string>
+    <string name="p5_menu_your_account">Your account</string>
+
+    <!-- Welcome sheet -->
+    <string name="p5_welcome_title">Social that never goes dark.</string>
+    <string name="p5_welcome_body">Post, message and tip in $KAS, online or off.</string>
+    <string name="p5_welcome_get_started">Get started</string>
+    <string name="p5_welcome_have_account">I already have an account</string>
+    <string name="p5_welcome_name_title">What should people call you?</string>
+    <string name="p5_welcome_name_label">Name</string>
+    <string name="p5_welcome_name_hint">Your name</string>
+    <string name="p5_welcome_name_note">Add a photo and more later. Your account and wallet are made on this phone. We’ll remind you to back them up.</string>
+    <string name="p5_welcome_continue">Continue</string>
+    <string name="p5_welcome_signin_title">Sign in</string>
+    <string name="p5_welcome_key_label">Your key</string>
+    <string name="p5_welcome_key_hint">nsec1…</string>
+    <string name="p5_welcome_key_note">It stays on this phone. Your follows and profile come with it; a new wallet is made here.</string>
+    <string name="p5_welcome_signin">Sign in</string>
+    <string name="p5_welcome_restore">Restore from a backup file</string>
+    <string name="p5_welcome_back">Back</string>
+    <string name="p5_welcome_error_create">Could not create the account on this phone.</string>
+    <string name="p5_welcome_error_store_key">Could not store the key on this phone.</string>
+    <string name="p5_welcome_replace_title">Replace unreadable account?</string>
+    <string name="p5_welcome_replace_body">An account key exists on this phone but can\'t be read. Creating a new account replaces it; you can restore a backup file instead.</string>
+    <string name="p5_welcome_replace_confirm">Create new account</string>
+    <string name="p5_cancel">Cancel</string>
+
+    <!-- Toasts -->
+    <string name="p5_toast_in">You’re in. Your account lives on this phone.</string>
+    <string name="p5_toast_signed_in">Welcome back. Loading your follows…</string>
+    <string name="p5_loading">Loading…</string>
+    <string name="p5_reposted_by">%1$s reposted</string>
+    <string name="p5_no_people">Nobody here yet.</string>
+    <string name="p5_photo_upload_failed">Couldn’t upload photo. Check your connection and try again.</string>
+    <string name="p5_toast_restored">Restored your account and wallet</string>
+
+    <!-- Pictures and video -->
+    <string name="p5_toast_link_copied">Link copied</string>
+    <string name="p5_toast_post_copied">Post copied</string>
+    <string name="p5_post_delete_title">Delete post?</string>
+    <string name="p5_post_delete_body">Removes this post from your phone and asks Nostr relays to delete it. Copies on other servers may remain.</string>
+    <string name="p5_toast_post_deleted">Post deleted</string>
+    <string name="p5_toast_post_delete_failed">Couldn’t delete this post. Try again.</string>
+    <string name="p5_video_failed">This video could not be loaded.</string>
+    <string name="p5_toast_posted">Posted</string>
+    <string name="p5_toast_posted_nearby">Will post when you\'re back online</string>
+    <string name="p5_toast_posted_offline">Saved. It posts when a connection appears.</string>
+    <string name="p5_toast_photos_offline">A post with a photo waits until you’re online, so the photo can upload.</string>
+    <string name="p5_toast_could_not_sign">Could not post. Try again.</string>
+    <string name="p5_toast_profile_saved">Profile saved</string>
+    <string name="p5_toast_public_key_copied">Public key copied</string>
+    <string name="p5_toast_photos_offline_profile">Photos upload once you’re online.</string>
+    <string name="p5_toast_profile_not_found">No profile was found for this key on the servers. Tap Save again to publish a new one.</string>
+    <string name="p5_toast_photo_failed">The photo could not be uploaded. Try again.</string>
+
+    <!-- Alerts sentences -->
+    <string name="p5_alert_liked">%1$s liked your post</string>
+    <string name="p5_alert_liked_others">%1$s and %2$d others liked your post</string>
+    <string name="p5_alert_reposted">%1$s reposted your post</string>
+    <string name="p5_alert_reposted_others">%1$s and %2$d others reposted your post</string>
+    <string name="p5_alert_replied">%1$s replied to you</string>
+    <string name="p5_alert_mentioned">%1$s mentioned you</string>
+    <string name="p5_alert_tipped">%1$s tipped you %2$s $KAS</string>
+
+    <!-- Messages -->
+    <string name="p5_toast_new_message_hint">Find someone, then tap the message button on their profile</string>
+    <string name="p5_toast_request_accepted">Moved to your messages</string>
+    <string name="p5_toast_request_deleted">Request deleted</string>
+    <string name="p5_msg_details_title">Message details</string>
+    <string name="p5_msg_not_forward_secret">Sent while offline (older encryption)</string>
+    <string name="p5_toast_message_copied">Message copied</string>
+    <string name="p5_msg_copy_action">Copy message</string>
+    <string name="p5_msg_delete_action">Delete message</string>
+    <string name="p5_msg_delete_title">Delete message?</string>
+    <string name="p5_msg_delete_body">Deletes this message from your phone. The other person keeps their copy.</string>
+    <string name="p5_toast_message_deleted">Message deleted</string>
+    <string name="p5_chat_delete_title">Delete chat with %1$s?</string>
+    <string name="p5_chat_delete_body">Deletes this conversation from your phone. The other person keeps their copy.</string>
+    <string name="p5_toast_chat_deleted">Chat deleted</string>
+
+    <!-- Nearby hub -->
+    <string name="p5_delete_post">Delete post</string>
+    <string name="p5_nearby_unavailable">Nearby needs Bluetooth, which is not available on this phone.</string>
+    <string name="p5_panic_mark">App mark. Tap three times quickly to erase this phone.</string>
+    <string name="p5_alert_followed">%1$s followed you</string>
+    <string name="p5_alert_followed_others">%1$s and %2$d others followed you</string>
+
+    <!-- Wallet and backup -->
+    <string name="p5_wallet_restore_action">Restore</string>
+    <string name="p5_wallet_high_fee">High network fee</string>
+    <string name="p5_wallet_high_fee_confirm">High network fee — network fees are unusually high right now. Confirm to send anyway.</string>
+    <string name="p5_pay_uncertain_note">May have gone through. Check before sending again.</string>
+    <string name="p5_wallet_scan_title">Scan Kaspa address</string>
+    <string name="p5_wallet_address_copied">Address copied</string>
+    <string name="p5_wallet_words_saved">Recovery words saved</string>
+    <string name="p5_wallet_words_unavailable">Could not read recovery words on this phone.</string>
+    <string name="p5_wallet_sent">Sent %1$s $KAS</string>
+    <string name="p5_wallet_queued_offline">Signed. Sends when you’re online.</string>
+    <string name="p5_wallet_checking_network">Checking the Kaspa network…</string>
+    <string name="p5_wallet_fee_updated">Network fee updated. Review and send again.</string>
+    <string name="p5_wallet_invalid_address">Enter a valid kaspa: address or pick a contact.</string>
+    <string name="p5_backup_saved">Backup file saved</string>
+    <string name="p5_backup_failed_keys">Could not read account or wallet keys.</string>
+    <string name="p5_backup_failed_write">Could not write backup file.</string>
+
+    <!-- One-tap tips -->
+    <string name="p5_tip_tipping_toast">Tipping %1$s %2$s $KAS</string>
+    <string name="p5_tip_undo">Undo</string>
+    <string name="p5_tip_undone">Tip cancelled</string>
+    <string name="p5_tip_already_sent">Already sent</string>
+    <string name="p5_tip_in_progress_note">A tip for this post is already in progress. Check Wallet before tipping again.</string>
+    <string name="p5_tip_high_fee_note">High network fee — tap again to confirm sending.</string>
+    <string name="p5_tip_invalid_amount">Enter a valid $KAS amount.</string>
+    <string name="p5_alert_tipped_unsigned">Tip · %1$s $KAS</string>
+
+    <!-- Settings and remove account -->
+    <string name="p5_remove_no_balance_text">Your account key and wallet are removed from this phone. Without a backup you can’t get them back.</string>
+    <string name="p5_remove_unreadable_suffix">Removing this account deletes the unreadable wallet from this phone for good.</string>
+    <string name="p5_backup_retry">Backup did not complete. Please try again.</string>
+
+    <!-- Chat payment and wallet copy -->
+    <string name="p5_chat_pay_unverified_title">From %1$s</string>
+    <string name="p5_chat_pay_unverified_status">Not confirmed</string>
+    <string name="p5_chat_pay_other_wallet_status">Sent to another wallet</string>
+    <string name="p5_chat_pay_other_wallet_detail">Sent to another wallet (%1$s)</string>
+    <string name="p5_inbox_pay_you_sent">You sent %1$s $KAS</string>
+    <string name="p5_inbox_pay_received">Received %1$s $KAS</string>
+    <string name="p5_inbox_pay_unverified">$KAS · not yet checked</string>
+    <string name="p5_inbox_pay_other_wallet">$KAS · sent to another wallet</string>
+    <string name="p5_wallet_other_network">This is a %1$s address. Only Kaspa mainnet is supported.</string>
+    <string name="p5_wallet_address_unavailable">Wallet address is not available right now.</string>
+    <string name="p5_post_not_found">Post not found.</string>
+
+    <!-- Wallet and profile address sync -->
+    <string name="p5_wallet_profile_mismatch_title">Your profile uses a different wallet</string>
+    <string name="p5_wallet_profile_mismatch_text">Tips and chat payments go to %1$s instead of this phone’s wallet. Restore your backup file to use that wallet here, or switch your profile to this wallet.</string>
+    <string name="p5_wallet_profile_not_set_title">Receive tips in this wallet</string>
+    <string name="p5_wallet_profile_not_set_text">Add this phone’s wallet address to your profile so people can tip you and send $KAS in chat.</string>
+    <string name="p5_wallet_use_this_wallet">Use this wallet</string>
+    <string name="p5_wallet_switching">Updating…</string>
+    <string name="p5_wallet_restore_backup">Restore backup</string>
+    <string name="p5_wallet_profile_updated">Tips now go to this wallet</string>
+    <string name="p5_wallet_profile_saved_pending">Saved — waiting for relays to confirm</string>
+    <string name="p5_tip_address_updated_reconfirm">Recipient updated their wallet address — tap Confirm again</string>
+    <string name="p5_tip_address_removed">This person removed their wallet address.</string>
+    <string name="p5_chat_pay_offline_pending_status">Received offline</string>
+    <string name="p5_chat_pay_offline_pending_note">Final once confirmed on Kaspa.</string>
+    <string name="p5_chat_pay_verified_relay_note">Verified on Kaspa via relay</string>
+    <string name="p5_chat_pay_verified_direct_note">Verified on Kaspa</string>
+    <string name="p5_chat_pay_notif_checking">Pending %1$s KAS · checking on Kaspa</string>
+    <string name="p5_chat_pay_notif_pending">Pending %1$s KAS · checks when online</string>
+    <string name="p5_tip_notif_pending">Pending %1$s KAS tip · checks when online</string>
+    <string name="p5_edit_profile_different_wallet">Profile uses a different wallet</string>
+    <string name="p5_edit_profile_no_wallet">No wallet address on your profile yet</string>
+
+    <!-- Private E2E Circles -->
+    <string name="p5_tab_circles">Circles</string>
+    <string name="p5_circles_empty_title">Private Circles</string>
+    <string name="p5_circles_empty_body">Share updates and photos with 3 to 15 people — end-to-end encrypted, online or off.</string>
+    <string name="p5_circles_create_button">Create a Circle</string>
+    <string name="p5_circles_new_chip">Circle</string>
+    <string name="p5_circles_invites_banner_one">1 Circle invite</string>
+    <string name="p5_circles_invites_banner_many">%1$d Circle invites</string>
+    <string name="p5_circles_invites_title">Circle invites</string>
+    <string name="p5_circles_invites_note">Photos and profile pictures stay hidden until you accept.</string>
+    <string name="p5_circles_invite_from">From %1$s · %2$d people</string>
+    <string name="p5_circles_accept">Accept</string>
+    <string name="p5_circles_delete">Delete</string>
+    <string name="p5_circles_e2e_bar">Private · End-to-end encrypted · %1$d people</string>
+    <string name="p5_circles_muted_tag">Muted</string>
+    <string name="p5_circles_info">Info</string>
+    <string name="p5_circles_quick_placeholder">Share with %1$s…</string>
+    <string name="p5_circles_send">Send</string>
+    <string name="p5_circles_first_post_prompt">Post once to notify members and start this Circle.</string>
+    <string name="p5_circles_reply_zero">Reply</string>
+    <string name="p5_circles_reply_one">1 reply</string>
+    <string name="p5_circles_reply_many">%1$d replies</string>
+    <string name="p5_circles_info_fixed_note">Members can’t be changed later — start a new Circle if the group changes.</string>
+    <string name="p5_circles_info_members">Members (%1$d)</string>
+    <string name="p5_circles_member_you">You</string>
+    <string name="p5_circles_member_nearby">Nearby now</string>
+    <string name="p5_circles_rename_label">Circle name (local)</string>
+    <string name="p5_circles_rename_save">Save</string>
+    <string name="p5_circles_mute_alerts">Mute alerts</string>
+    <string name="p5_circles_leave_quietly">Delete &amp; leave</string>
+    <string name="p5_circles_leave_title">Delete &amp; leave %1$s?</string>
+    <string name="p5_circles_leave_body">Deletes all messages in this Circle from your phone and ignores future posts. Nobody else is notified.</string>
+    <string name="p5_circles_leave_confirm">Delete &amp; leave</string>
+    <string name="p5_circles_delete_msg_title">Delete from this phone?</string>
+    <string name="p5_circles_delete_msg_body">Deletes this message from your phone. Other Circle members keep their copy.</string>
+    <string name="p5_circles_toast_msg_deleted">Message deleted</string>
+    <string name="p5_circles_new_title">New Circle</string>
+    <string name="p5_circles_new_create">Create</string>
+    <string name="p5_circles_name_label">Circle name</string>
+    <string name="p5_circles_name_hint">e.g. Family, Trail Crew</string>
+    <string name="p5_circles_fixed_notice">Pick carefully (2–14 others, up to 15 total). Members can’t be changed later — start a new Circle if the group changes.</string>
+    <string name="p5_circles_selected_counter">%1$d / 14 selected</string>
+    <string name="p5_circles_pick_min_hint">Pick at least 2 people</string>
+    <string name="p5_circles_search_hint">Search people…</string>
+    <string name="p5_circles_section_nearby">Nearby right now · works offline</string>
+    <string name="p5_circles_section_following">Following</string>
+    <string name="p5_circles_section_recent">Recent messages</string>
+    <string name="p5_circles_no_contacts">No contacts found yet. Follow people or connect nearby first.</string>
+    <string name="p5_circles_thread_subtitle">Private · End-to-end encrypted</string>
+    <string name="p5_circles_thread_no_replies">No replies yet. Reply privately below.</string>
+    <string name="p5_circles_thread_reply_hint">Reply privately…</string>
+    <string name="p5_circles_toast_created">Circle created</string>
+    <string name="p5_circles_toast_sent">Sent to %1$s</string>
+    <string name="p5_circles_toast_sent_offline">Saved. Sends to %1$s when a connection appears.</string>
+    <string name="p5_circles_toast_send_failed">Could not send to Circle. Try again.</string>
+    <string name="p5_circles_toast_text_too_long">Shorten your text to attach photos.</string>
+    <string name="p5_circles_toast_photos_online_only">Circle photos need an internet connection to upload.</string>
+    <string name="p5_circles_toast_invite_accepted">Joined %1$s</string>
+    <string name="p5_circles_toast_invite_deleted">Invite deleted</string>
+    <string name="p5_circles_toast_renamed">Circle renamed</string>
+    <string name="p5_circles_toast_left">Circle deleted</string>
+    <string name="p5_compose_audience_public">Everyone · Public</string>
+    <string name="p5_compose_audience_circle_suffix">E2E</string>
+    <string name="p5_compose_audience_title">Who can see this post?</string>
+    <string name="p5_compose_audience_public_desc">Visible on the public feed</string>
+    <string name="p5_compose_audience_circle_desc">Private · End-to-end encrypted · %1$d people</string>
+    <string name="p5_compose_private_footer">Private · End-to-end encrypted</string>
+
+    <string name="p5_repost">Repost</string>
+    <string name="p5_undo_repost">Undo repost</string>
+    <string name="p5_quote">Quote</string>
+    <string name="p5_messages_new_cta">New message</string>
+    <string name="p5_wallet_no_activity">No transactions yet</string>
+    <string name="p5_tip_sending">Sending…</string>
+    <string name="p5_nearby_no_people">No one nearby right now</string>
+
+    <!-- Offline 1-to-1 chat photos -->
+    <string name="p5_chat_photo_label">Photo</string>
+    <string name="p5_chat_photo_offline_failed">Couldn’t prepare photo for offline send. Try a smaller photo.</string>
+    <string name="p5_chat_photo_retry">Couldn’t send · Tap to retry</string>
+    <string name="p5_chat_photo_retry_offline">Connect nearby to retry sending this photo.</string>
+    <string name="p5_photo_loads_when_online">Photo · loads when you’re online</string>
+
+    <!-- Kaspa REST outage notice -->
+    <string name="p5_kaspa_network_unreachable">Kaspa network unreachable. Payments wait and go out by themselves.</string>
+    <string name="p5_follow_list_error">Could not load this list.</string>
+</resources>

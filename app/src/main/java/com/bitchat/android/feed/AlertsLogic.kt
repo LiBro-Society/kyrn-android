@@ -1,0 +1,146 @@
+package com.bitchat.android.feed
+
+import com.bitchat.android.nostr.NostrKind
+
+/** What an alert row is about. */
+enum class AlertGroupKind { TIP, LIKE, REPOST, REPLY, MENTION, FOLLOW }
+
+/** Sentence templates (from string resources). Named arguments: %1$s name, %2$d others, tips: %2$s amount. */
+data class AlertTemplates(
+    val liked: String,
+    val likedOthers: String,
+    val reposted: String,
+    val repostedOthers: String,
+    val replied: String,
+    val mentioned: String,
+    val tipped: String,
+    val followed: String = "%1\$s followed you",
+    val followedOthers: String = "%1\$s and %2\$d others followed you",
+    val tippedUnsigned: String = "Tip · %1\$s \$KAS"
+)
+
+/** One row after grouping. [actors] are in order of most recent first. */
+data class AlertGroup(
+    val id: String,
+    val kind: AlertGroupKind,
+    val actors: List<String>,
+    val targetPostId: String?,
+    val amountText: String?,
+    val snippet: String?,
+    val createdAt: Int,
+    val unread: Boolean
+)
+
+/** Pure rules for the Alerts screen. */
+object AlertsLogic {
+    private val TIP_TEXT = Regex("""^Tipped you ([0-9][0-9.,]*) KAS""")
+
+    fun kindOf(alert: FeedDatabase.FeedAlert): AlertGroupKind? = when (alert.kind) {
+        NostrKind.REACTION -> AlertGroupKind.LIKE
+        NostrKind.REPOST -> AlertGroupKind.REPOST
+        NostrKind.KASPA_TIP_RECEIPT -> AlertGroupKind.TIP
+        NostrKind.TEXT_NOTE -> if (alert.targetPostId != null) AlertGroupKind.REPLY else AlertGroupKind.MENTION
+        else -> null
+    }
+
+    /** Amount in a tip alert text ("Tipped you 5 KAS" gives "5"), or null. Only verified receipts are ever stored as tip alerts. */
+    fun tipAmount(text: String): String? = TIP_TEXT.find(text)?.groupValues?.get(1)
+
+    /**
+     * Groups likes and reposts of the same post ("Jon and 3 others liked your post"). Replies, mentions and
+     * tips each stay their own row. Newest first. [seenAt] (seconds) marks what is unread.
+     */
+    fun group(alerts: List<FeedDatabase.FeedAlert>, seenAt: Long): List<AlertGroup> {
+        val out = ArrayList<AlertGroup>()
+        val grouped = LinkedHashMap<Pair<AlertGroupKind, String?>, MutableList<FeedDatabase.FeedAlert>>()
+        for (a in alerts.sortedByDescending { it.createdAt }) {
+            val kind = kindOf(a) ?: continue
+            if (kind == AlertGroupKind.LIKE || kind == AlertGroupKind.REPOST) {
+                grouped.getOrPut(kind to a.targetPostId) { ArrayList() }.add(a)
+            } else {
+                out += AlertGroup(
+                    id = a.id, kind = kind, actors = listOf(a.actorPubkey.lowercase()), targetPostId = a.targetPostId,
+                    amountText = if (kind == AlertGroupKind.TIP) tipAmount(a.text) else null,
+                    snippet = if (kind == AlertGroupKind.TIP) null else a.text.takeIf { it.isNotBlank() },
+                    createdAt = a.createdAt, unread = a.createdAt > seenAt
+                )
+            }
+        }
+        for ((key, list) in grouped) {
+            val actors = list.map { it.actorPubkey.lowercase() }.distinct()
+            out += AlertGroup(
+                id = list.first().id, kind = key.first, actors = actors, targetPostId = key.second,
+                amountText = null, snippet = null,
+                createdAt = list.maxOf { it.createdAt }, unread = list.any { it.createdAt > seenAt }
+            )
+        }
+        return out.sortedByDescending { it.createdAt }
+    }
+
+    /**
+     * Follow alerts from kind 3 lists that name you: one grouped row ("Jon and 3 others followed you") for the people
+     * whose newest list is newer than [seenAt] (seconds). [followers] is (author, list time), newest first; null when none.
+     */
+    fun followGroup(followers: List<Pair<String, Int>>, seenAt: Long): AlertGroup? {
+        val fresh = followers.filter { it.second > seenAt }.sortedByDescending { it.second }
+        if (fresh.isEmpty()) return null
+        return AlertGroup(
+            id = "follow:" + fresh.first().first, kind = AlertGroupKind.FOLLOW, actors = fresh.map { it.first }.distinct(),
+            targetPostId = null, amountText = null, snippet = null, createdAt = fresh.first().second, unread = true
+        )
+    }
+
+    /**
+     * Recent follow alerts that remain visible as read rows after leaving Alerts.
+     * When [seenAt] == 0 (first open / imported account), old followers render as read rather than unread.
+     */
+    fun recentFollowGroup(
+        followers: List<Pair<String, Int>>,
+        seenAt: Long,
+        nowSeconds: Long,
+        windowSeconds: Long = 7L * 86_400L
+    ): AlertGroup? {
+        val cutoff = nowSeconds - windowSeconds
+        val recent = followers
+            .filter { it.second >= cutoff || (seenAt > 0L && it.second > seenAt) }
+            .sortedByDescending { it.second }
+            .take(50)
+        if (recent.isEmpty()) return null
+        val newestTime = recent.first().second
+        val isUnread = seenAt > 0L && newestTime > seenAt
+        return AlertGroup(
+            id = "follow:" + recent.first().first,
+            kind = AlertGroupKind.FOLLOW,
+            actors = recent.map { it.first }.distinct(),
+            targetPostId = null,
+            amountText = null,
+            snippet = null,
+            createdAt = newestTime,
+            unread = isUnread
+        )
+    }
+
+    /** Puts the follow row among the others by time. */
+    fun withFollows(groups: List<AlertGroup>, follow: AlertGroup?): List<AlertGroup> =
+        (if (follow == null) groups else groups + follow).sortedByDescending { it.createdAt }
+
+    /** Mentions tab: replies and mentions only. */
+    fun mentionsOnly(groups: List<AlertGroup>): List<AlertGroup> =
+        groups.filter { it.kind == AlertGroupKind.REPLY || it.kind == AlertGroupKind.MENTION }
+
+    fun sentence(group: AlertGroup, firstName: String, t: AlertTemplates): String {
+        val others = group.actors.size - 1
+        return when (group.kind) {
+            AlertGroupKind.LIKE -> if (others > 0) String.format(t.likedOthers, firstName, others) else String.format(t.liked, firstName)
+            AlertGroupKind.REPOST -> if (others > 0) String.format(t.repostedOthers, firstName, others) else String.format(t.reposted, firstName)
+            AlertGroupKind.REPLY -> String.format(t.replied, firstName)
+            AlertGroupKind.MENTION -> String.format(t.mentioned, firstName)
+            AlertGroupKind.TIP -> if (group.actors.firstOrNull().isNullOrBlank()) {
+                String.format(t.tippedUnsigned, group.amountText ?: "")
+            } else {
+                String.format(t.tipped, firstName, group.amountText ?: "")
+            }
+            AlertGroupKind.FOLLOW -> if (others > 0) String.format(t.followedOthers, firstName, others) else String.format(t.followed, firstName)
+        }
+    }
+}

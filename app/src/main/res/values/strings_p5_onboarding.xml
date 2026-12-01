@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="p5_onboarding_continue">Continue</string>
+    <string name="p5_onboarding_not_now">Not now</string>
+
+    <!-- Permissions -->
+    <string name="p5_onboarding_permissions_title">A few permissions</string>
+    <string name="p5_onboarding_permissions_body">So you can stay connected without internet and get message alerts.</string>
+    <string name="p5_onboarding_permissions_note">Android will ask for each one. Your location is never used.</string>
+
+    <!-- Bluetooth -->
+    <string name="p5_onboarding_bluetooth_title">Turn on Bluetooth</string>
+    <string name="p5_onboarding_bluetooth_body">Bluetooth keeps you connected when there\'s no internet.</string>
+    <string name="p5_onboarding_bluetooth_cta">Turn on Bluetooth</string>
+    <string name="p5_onboarding_bluetooth_unsupported_title">Bluetooth isn\'t available</string>
+    <string name="p5_onboarding_bluetooth_unsupported_body">This device doesn\'t support Bluetooth. You can still use the app when you\'re online.</string>
+    <string name="p5_onboarding_bluetooth_checking">Checking Bluetooth…</string>
+
+    <!-- Battery -->
+    <string name="p5_onboarding_battery_title">Stay connected in the background</string>
+    <string name="p5_onboarding_battery_body">Let the app run in the background so messages still arrive when there\'s no internet.</string>
+    <string name="p5_onboarding_battery_cta">Allow</string>
+    <string name="p5_onboarding_battery_ready">Ready to stay connected in the background.</string>
+    <string name="p5_onboarding_battery_not_needed_title">You\'re all set</string>
+    <string name="p5_onboarding_battery_not_needed_body">No extra battery step is needed on this phone.</string>
+
+    <!-- Location (older Android) -->
+    <string name="p5_onboarding_location_title">One more step</string>
+    <string name="p5_onboarding_location_body">Older Android versions call Bluetooth scanning \'location\'. Your location is never used.</string>
+    <string name="p5_onboarding_location_unavailable_title">Location services aren\'t available</string>
+    <string name="p5_onboarding_location_unavailable_body">Older Android versions need system location services for Bluetooth scanning, which aren\'t available on this device.</string>
+    <string name="p5_onboarding_location_checking">Checking settings…</string>
+
+    <string name="p5_onboarding_bg_location_title">One more step</string>
+    <string name="p5_onboarding_bg_location_body">Older Android versions call background Bluetooth scanning \'location\'. Your location is never used.</string>
+    <string name="p5_onboarding_bg_location_note">Choose Allow all the time if Android opens Settings.</string>
+
+    <!-- Setting up and error -->
+    <string name="p5_onboarding_setting_up_title">Setting up Nearby</string>
+    <string name="p5_onboarding_setting_up_body">This only takes a moment.</string>
+    <string name="p5_onboarding_error_title">Couldn\'t finish setup</string>
+    <string name="p5_onboarding_error_body">Some permissions are needed to stay connected without internet. Try again, or turn them on in Settings.</string>
+    <string name="p5_onboarding_try_again">Try again</string>
+    <string name="p5_onboarding_open_settings">Open Settings</string>
+</resources>

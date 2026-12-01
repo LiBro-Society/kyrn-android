@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Kyrn Sovereign K monochrome layer for Android 13+ themed icons -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 52.20 24.00 A 1.80 1.80 0 1 0 55.80 24.00 A 1.80 1.80 0 1 0 52.20 24.00 Z M 60.93 23.97 A 30.82 30.82 0 0 1 83.47 63.01 A 0.82 0.82 0 0 1 81.90 62.53 A 29.18 29.18 0 0 0 60.56 25.57 A 0.82 0.82 0 0 1 60.93 23.97 Z M 78.18 69.00 A 1.80 1.80 0 1 0 81.78 69.00 A 1.80 1.80 0 1 0 78.18 69.00 Z M 76.54 75.02 A 30.82 30.82 0 0 1 31.46 75.02 A 0.82 0.82 0 0 1 32.66 73.90 A 29.18 29.18 0 0 0 75.34 73.90 A 0.82 0.82 0 0 1 76.54 75.02 Z M 26.22 69.00 A 1.80 1.80 0 1 0 29.82 69.00 A 1.80 1.80 0 1 0 26.22 69.00 Z M 24.53 63.01 A 30.82 30.82 0 0 1 47.07 23.97 A 0.82 0.82 0 0 1 47.44 25.57 A 29.18 29.18 0 0 0 26.10 62.53 A 0.82 0.82 0 0 1 24.53 63.01 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 38.92 42.16 L 47.58 35.87 L 47.58 46.3 L 38.92 54.0 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 38.92 58.14 L 60.38 36.24 L 70.0 36.24 L 38.92 69.54 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 54.53 55.78 L 59.71 50.6 L 69.63 69.54 L 60.31 69.54 Z" />
+</vector>

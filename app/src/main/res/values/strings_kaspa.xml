@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="kaspa_settings_title">My Kaspa address</string>
+    <string name="kaspa_settings_help">Optional. Your own Kaspa address, so others can tip you.</string>
+    <string name="kaspa_address_invalid">Not a valid Kaspa address (check for typos)</string>
+    <string name="kaspa_address_saved">Saved</string>
+    <string name="kaspa_save">Save</string>
+    <string name="kaspa_remove">Remove</string>
+    <string name="kaspa_tip_title">Tip %1$s</string>
+    <string name="kaspa_tip_no_address">This person has not shared a Kaspa address (or is using an app that cannot).</string>
+    <string name="kaspa_tip_to_address">To: %1$s</string>
+    <string name="kaspa_tip_address_changed">Warning: this person\'s Kaspa address changed since you first saw it. Check with them before paying.</string>
+    <string name="kaspa_tip_amount_label">Amount in KAS (optional)</string>
+    <string name="kaspa_tip_open_wallet">Open wallet</string>
+    <string name="kaspa_tip_no_wallet">Install a wallet app that opens kaspa: links (for example Kaspium), or copy the address or scan this code with another device.</string>
+    <string name="kaspa_tip_link_failed">Could not build the payment link.</string>
+    <string name="action_tip_kaspa_title">Tip %1$s in Kaspa</string>
+    <string name="action_tip_kaspa_subtitle">opens your Kaspa wallet app</string>
+    <string name="kaspa_address_other_network">This is not a Kaspa mainnet address. Test networks are not supported.</string>
+    <string name="kaspa_paste">Paste</string>
+    <string name="kaspa_scan">Scan QR</string>
+    <string name="kaspa_scan_title">Scan a Kaspa address QR code</string>
+    <string name="kaspa_close">Close</string>
+    <string name="kaspa_share_label">Share my address with nearby people</string>
+    <string name="kaspa_share_warning">Off by default. When on, everyone within mesh range (up to 7 hops) can see this address, and so its balance and payment history, and link it to you. Use a separate address only for tips.</string>
+    <string name="kaspa_tip_disclaimer">This opens your Kaspa wallet app. Confirm and send there. This app cannot see whether the payment was sent.</string>
+    <string name="kaspa_tip_amount_invalid">Enter an amount of at least 0.2 KAS, like 1 or 2.5 (very small payments are rejected by the Kaspa network)</string>
+    <string name="kaspa_tip_make_default">Use this amount for one-tap tips</string>
+    <string name="kaspa_tip_no_amount">No amount</string>
+    <string name="kaspa_tip_trust_new">Tip anyway and trust the new address</string>
+    <string name="kaspa_tip_handed_off">Wallet opened. This app cannot tell whether you sent the tip.</string>
+    <string name="kaspa_tip_no_wallet_title">No Kaspa wallet app found</string>
+    <string name="kaspa_tip_qr_description">QR code with the Kaspa payment link</string>
+    <string name="kaspa_tip_address_copied">Address copied</string>
+    <string name="kaspa_tip_copy_address">Copy address</string>
+</resources>

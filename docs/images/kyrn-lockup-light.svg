@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 116" width="840" height="232">
+  <defs>
+    <linearGradient id="bg-l" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0C0707"/>
+      <stop offset="55%" stop-color="#060405"/>
+      <stop offset="100%" stop-color="#030203"/>
+    </linearGradient>
+    <linearGradient id="rb-l" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#E31B1B"/>
+      <stop offset="100%" stop-color="#B00E0E"/>
+    </linearGradient>
+    <linearGradient id="rm-l" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#C71212"/>
+      <stop offset="100%" stop-color="#820808"/>
+    </linearGradient>
+    <linearGradient id="rd-l" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7A0707"/>
+      <stop offset="100%" stop-color="#400303"/>
+    </linearGradient>
+    <linearGradient id="gTop-l" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#7C4F0B"/>
+      <stop offset="18%" stop-color="#D49E2A"/>
+      <stop offset="36%" stop-color="#FFF1B8"/>
+      <stop offset="48%" stop-color="#B87E14"/>
+      <stop offset="68%" stop-color="#F6D578"/>
+      <stop offset="84%" stop-color="#C88E20"/>
+      <stop offset="100%" stop-color="#6B4208"/>
+    </linearGradient>
+    <linearGradient id="gBot-l" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#4A2C04"/>
+      <stop offset="22%" stop-color="#9A6612"/>
+      <stop offset="44%" stop-color="#DFAB3E"/>
+      <stop offset="60%" stop-color="#7A4D0B"/>
+      <stop offset="78%" stop-color="#C99226"/>
+      <stop offset="100%" stop-color="#3F2403"/>
+    </linearGradient>
+    <linearGradient id="gRing-l" x1="15%" y1="85%" x2="85%" y2="15%">
+      <stop offset="0%" stop-color="#6B4208"/>
+      <stop offset="22%" stop-color="#D49E2A"/>
+      <stop offset="44%" stop-color="#FFF1B8"/>
+      <stop offset="62%" stop-color="#B87E14"/>
+      <stop offset="82%" stop-color="#F2CE6E"/>
+      <stop offset="100%" stop-color="#6E4409"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(22, 12) scale(1.2778)">
+    <clipPath id="sq-l"><rect x="18" y="18" width="72" height="72" rx="18"/></clipPath>
+    <g clip-path="url(#sq-l)" transform="translate(-18, -18)">
+      <rect x="0" y="0" width="108" height="108" fill="url(#bg-l)"/>
+      <path d="M 52.20 24.00 A 1.80 1.80 0 1 0 55.80 24.00 A 1.80 1.80 0 1 0 52.20 24.00 Z M 60.93 23.97 A 30.82 30.82 0 0 1 83.47 63.01 A 0.82 0.82 0 0 1 81.90 62.53 A 29.18 29.18 0 0 0 60.56 25.57 A 0.82 0.82 0 0 1 60.93 23.97 Z M 78.18 69.00 A 1.80 1.80 0 1 0 81.78 69.00 A 1.80 1.80 0 1 0 78.18 69.00 Z M 76.54 75.02 A 30.82 30.82 0 0 1 31.46 75.02 A 0.82 0.82 0 0 1 32.66 73.90 A 29.18 29.18 0 0 0 75.34 73.90 A 0.82 0.82 0 0 1 76.54 75.02 Z M 26.22 69.00 A 1.80 1.80 0 1 0 29.82 69.00 A 1.80 1.80 0 1 0 26.22 69.00 Z M 24.53 63.01 A 30.82 30.82 0 0 1 47.07 23.97 A 0.82 0.82 0 0 1 47.44 25.57 A 29.18 29.18 0 0 0 26.10 62.53 A 0.82 0.82 0 0 1 24.53 63.01 Z" fill="url(#gRing-l)"/>
+      <path d="M 38.92 42.16 L 47.58 35.87 L 47.58 46.3 L 38.92 54.0 Z" fill="url(#rb-l)"/>
+      <path d="M 47.58 35.87 L 47.58 46.3 L 38.92 54.0 L 44.17 44.01 Z" fill="url(#rd-l)" opacity="0.58"/>
+      <path d="M 54.53 55.78 L 59.71 50.6 L 69.63 69.54 L 60.31 69.54 Z" fill="url(#rb-l)"/>
+      <path d="M 54.53 55.78 L 59.71 50.6 L 62.23 55.48 L 60.31 69.54 Z" fill="url(#rd-l)" opacity="0.86"/>
+      <path d="M 38.92 58.14 L 60.38 36.24 L 70.0 36.24 L 38.92 69.54 Z" fill="url(#rm-l)"/>
+      <path d="M 38.92 58.14 L 60.38 36.24 L 70.0 36.24 L 50.09 54.0 Z" fill="url(#rb-l)"/>
+      <path d="M 38.92 66.28 L 67.11 36.24 L 68.67 36.24 L 38.92 67.99 Z" fill="url(#gTop-l)"/>
+      <path d="M 38.92 67.99 L 68.67 36.24 L 70.0 36.24 L 38.92 69.54 Z" fill="url(#gBot-l)"/>
+    </g>
+  </g>
+  <text x="142" y="64" fill="#0D1117" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, sans-serif" font-size="56" font-weight="700" letter-spacing="-1.6">Kyrn</text>
+  <text x="145" y="94" fill="#57606A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, sans-serif" font-size="11.5" font-weight="600" letter-spacing="2.4">OFFLINE SOCIAL MEDIA</text>
+</svg>
