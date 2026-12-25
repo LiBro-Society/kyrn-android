@@ -3,4 +3,4 @@
 .reproducible-build
 **/build
 local.properties
-tools/arti-build/.arti-source
+tools/kyrn-arti/target

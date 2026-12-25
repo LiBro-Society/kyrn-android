@@ -1,9 +1,19 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 116" width="840" height="232">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 404 116" width="808" height="232">
   <defs>
-    <linearGradient id="bg-l" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0C0707"/>
-      <stop offset="55%" stop-color="#060405"/>
-      <stop offset="100%" stop-color="#030203"/>
+    <radialGradient id="medBg-l" cx="28%" cy="16%" r="96%">
+      <stop offset="0%" stop-color="#27202D"/>
+      <stop offset="40%" stop-color="#111620"/>
+      <stop offset="78%" stop-color="#0A0E16"/>
+      <stop offset="100%" stop-color="#1A0E14"/>
+    </radialGradient>
+    <linearGradient id="medRim-l" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#D49E2A" stop-opacity="0.85"/>
+      <stop offset="55%" stop-color="#8B6314" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#1D6CE0" stop-opacity="0.65"/>
+    </linearGradient>
+    <linearGradient id="medSheen-l" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="42%" stop-color="#FFFFFF" stop-opacity="0.0"/>
     </linearGradient>
     <linearGradient id="rb-l" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#E31B1B"/>
@@ -34,20 +44,15 @@
       <stop offset="78%" stop-color="#C99226"/>
       <stop offset="100%" stop-color="#3F2403"/>
     </linearGradient>
-    <linearGradient id="gRing-l" x1="15%" y1="85%" x2="85%" y2="15%">
-      <stop offset="0%" stop-color="#6B4208"/>
-      <stop offset="22%" stop-color="#D49E2A"/>
-      <stop offset="44%" stop-color="#FFF1B8"/>
-      <stop offset="62%" stop-color="#B87E14"/>
-      <stop offset="82%" stop-color="#F2CE6E"/>
-      <stop offset="100%" stop-color="#6E4409"/>
+    <linearGradient id="accent-l" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#1D6CE0"/>
+      <stop offset="100%" stop-color="#0D9488"/>
     </linearGradient>
   </defs>
-  <g transform="translate(22, 12) scale(1.2778)">
-    <clipPath id="sq-l"><rect x="18" y="18" width="72" height="72" rx="18"/></clipPath>
-    <g clip-path="url(#sq-l)" transform="translate(-18, -18)">
-      <rect x="0" y="0" width="108" height="108" fill="url(#bg-l)"/>
-      <path d="M 52.20 24.00 A 1.80 1.80 0 1 0 55.80 24.00 A 1.80 1.80 0 1 0 52.20 24.00 Z M 60.93 23.97 A 30.82 30.82 0 0 1 83.47 63.01 A 0.82 0.82 0 0 1 81.90 62.53 A 29.18 29.18 0 0 0 60.56 25.57 A 0.82 0.82 0 0 1 60.93 23.97 Z M 78.18 69.00 A 1.80 1.80 0 1 0 81.78 69.00 A 1.80 1.80 0 1 0 78.18 69.00 Z M 76.54 75.02 A 30.82 30.82 0 0 1 31.46 75.02 A 0.82 0.82 0 0 1 32.66 73.90 A 29.18 29.18 0 0 0 75.34 73.90 A 0.82 0.82 0 0 1 76.54 75.02 Z M 26.22 69.00 A 1.80 1.80 0 1 0 29.82 69.00 A 1.80 1.80 0 1 0 26.22 69.00 Z M 24.53 63.01 A 30.82 30.82 0 0 1 47.07 23.97 A 0.82 0.82 0 0 1 47.44 25.57 A 29.18 29.18 0 0 0 26.10 62.53 A 0.82 0.82 0 0 1 24.53 63.01 Z" fill="url(#gRing-l)"/>
+  <rect x="14" y="14" width="88" height="88" rx="23" fill="url(#medBg-l)" stroke="url(#medRim-l)" stroke-width="1.6"/>
+  <rect x="15.5" y="15.5" width="85" height="85" rx="21.5" fill="url(#medSheen-l)"/>
+  <g transform="translate(33, 30) scale(1.52)">
+    <g transform="translate(-36.46, -34.70)">
       <path d="M 38.92 42.16 L 47.58 35.87 L 47.58 46.3 L 38.92 54.0 Z" fill="url(#rb-l)"/>
       <path d="M 47.58 35.87 L 47.58 46.3 L 38.92 54.0 L 44.17 44.01 Z" fill="url(#rd-l)" opacity="0.58"/>
       <path d="M 54.53 55.78 L 59.71 50.6 L 69.63 69.54 L 60.31 69.54 Z" fill="url(#rb-l)"/>
@@ -58,6 +63,6 @@
       <path d="M 38.92 67.99 L 68.67 36.24 L 70.0 36.24 L 38.92 69.54 Z" fill="url(#gBot-l)"/>
     </g>
   </g>
-  <text x="142" y="64" fill="#0D1117" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, sans-serif" font-size="56" font-weight="700" letter-spacing="-1.6">Kyrn</text>
-  <text x="145" y="94" fill="#57606A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, sans-serif" font-size="11.5" font-weight="600" letter-spacing="2.4">OFFLINE SOCIAL MEDIA</text>
+  <text x="126" y="65" fill="#0D1420" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, sans-serif" font-size="56" font-weight="800" letter-spacing="-1.2">Kyrn</text>
+  <text x="128" y="93" fill="#4B5B70" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, sans-serif" font-size="13.5" font-weight="700" letter-spacing="1.4">SOCIAL THAT'S <tspan fill="url(#accent-l)">ACTUALLY YOURS</tspan></text>
 </svg>

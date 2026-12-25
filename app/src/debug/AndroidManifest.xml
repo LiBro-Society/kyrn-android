@@ -3,16 +3,12 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <application>
-        <!-- Debug-only ADB test hook. Drives mesh operations (scan, connect,
-             handshake, DMs, files, broadcast, raw packets) from host scripts.
-             Exported intentionally so `adb shell am broadcast` can reach it;
-             never shipped in release builds. -->
         <receiver
-            android:name="com.bitchat.android.testhook.TestHookReceiver"
+            android:name="app.kyrn.testhook.TestHookReceiver"
             android:exported="true"
             tools:ignore="ExportedReceiver">
             <intent-filter>
-                <action android:name="com.bitchat.droid.TEST_HOOK" />
+                <action android:name="app.kyrn.TEST_HOOK" />
             </intent-filter>
         </receiver>
     </application>

@@ -104,7 +104,7 @@ for ((index = 0; index < ${#unsigned_names[@]}; index++)); do
       --ks-pass env:KYRN_GITHUB_KEYSTORE_PASSWORD \
       --key-pass env:KYRN_GITHUB_KEY_PASSWORD \
       --deterministic-dsa-signing true \
-      --min-sdk-version 26 \
+      --min-sdk-version 29 \
       --v1-signing-enabled false \
       --v2-signing-enabled true \
       --v3-signing-enabled true \

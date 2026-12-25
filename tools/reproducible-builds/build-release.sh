@@ -30,7 +30,7 @@ if [ "$actual_java_version" != "$expected_java_version" ]; then
   exit 1
 fi
 
-"$PROJECT_ROOT/tools/arti-build/verify-checksums.sh"
+"$PROJECT_ROOT/tools/kyrn-arti/verify-checksums.sh"
 
 export GRADLE_USER_HOME="${KYRN_GRADLE_USER_HOME:-$PROJECT_ROOT/.reproducible-build/gradle-home}"
 export LC_ALL=C.UTF-8
@@ -71,7 +71,6 @@ declare -A apk_names=(
   ["app-arm64-v8a-release-unsigned.apk"]="kyrn-android-arm64-unsigned.apk"
   ["app-armeabi-v7a-release-unsigned.apk"]="kyrn-android-armv7-unsigned.apk"
   ["app-universal-release-unsigned.apk"]="kyrn-android-universal-unsigned.apk"
-  ["app-x86-release-unsigned.apk"]="kyrn-android-x86-unsigned.apk"
   ["app-x86_64-release-unsigned.apk"]="kyrn-android-x86_64-unsigned.apk"
 )
 
@@ -89,7 +88,9 @@ if ! [[ "$source_commit" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
   echo "error: source commit must be a full Git object ID" >&2
   exit 1
 fi
-native_manifest_sha256="$(sha256sum "$PROJECT_ROOT/tools/arti-build/SHA256SUMS" | awk '{print $1}')"
+native_manifest_sha256="$(sha256sum "$PROJECT_ROOT/tools/kyrn-arti/SHA256SUMS" | awk '{print $1}')"
+app_version="$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)".*/\1/p' "$PROJECT_ROOT/app/build.gradle.kts" | head -1)"
+app_version="${app_version:-1.2.0}"
 
 cat > "$OUTPUT_DIR/BUILDINFO.json" <<EOF
 {
@@ -104,12 +105,24 @@ cat > "$OUTPUT_DIR/BUILDINFO.json" <<EOF
 }
 EOF
 
+if command -v python3 >/dev/null 2>&1; then
+  python3 "$SCRIPT_DIR/generate-sbom.py" \
+    --project-root "$PROJECT_ROOT" \
+    --output "$OUTPUT_DIR/SBOM.cdx.json" \
+    --version "$app_version" \
+    --source-commit "$source_commit" \
+    --source-date-epoch "$SOURCE_DATE_EPOCH"
+fi
+
 "$SCRIPT_DIR/verify-no-host-paths.sh" "$OUTPUT_DIR"
 
 (
   cd "$OUTPUT_DIR"
   {
     sha256sum BUILDINFO.json
+    if [ -f SBOM.cdx.json ]; then
+      sha256sum SBOM.cdx.json
+    fi
     sha256sum kyrn-android-*-unsigned.apk
     sha256sum kyrn-android-release-unsigned.aab
   } | sort -k2 > SHA256SUMS.unsigned

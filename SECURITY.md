@@ -2,31 +2,28 @@
 
 ## Reporting a vulnerability
 
-If you find a security vulnerability in Kyrn, please report it privately so it can be investigated and fixed before public disclosure.
+If you find a security issue in Kyrn, please report it privately so it can be fixed before public disclosure:
 
-- Email: Society@LiBro.gives
 - Security advisories: https://github.com/LiBro-Society/kyrn-android/security/advisories
+- Nostr: `krypto.anarch@kyrn.app`
 
-Do not open public issues for security vulnerabilities. Please include a clear description of the issue, steps to reproduce it, and the affected app version. Do not send real user keys or wallet seeds.
+Do not open public issues for security vulnerabilities. Include a clear description, reproduction steps, and the affected version. Never share real private keys or recovery phrases.
 
 ## Supported versions
 
-Security fixes go into the latest release only.
+Security fixes are released on the latest version only.
 
-## How the app protects you
+## Security architecture
 
-- Non-custodial Kaspa wallet: uses a 24-word BIP-39 seed at path `m/44'/111111'/0'/0/0`. Keys stay on the phone.
-- Payment verification: an offline payment is final only once it is confirmed on Kaspa. Until then it can still fail. While offline, chat and activity cards may display relay-witnessed acceptance (`Verified on Kaspa via relay`), while a receiver's spendable balance updates only after the receiver's own phone checks the payment directly on `api.kaspa.org`.
-- Private messaging: 1-to-1 mesh messages are encrypted with the Noise protocol (XX, X25519, ChaCha20-Poly1305). Online DMs use NIP-17 gift-wrapped DMs over Nostr. Offline 1-to-1 photos are downscaled and have EXIF metadata removed.
-- Courier and gateway: phones carrying sealed messages for others cannot read them, and phones forwarding already-signed Kaspa transactions cannot change them.
-- Encrypted backups: exported backup files holding the Nostr account key and wallet seed are encrypted with Argon2id and ChaCha20-Poly1305.
-- Optional Tor: Arti is built in and off by default. Turning it on in Settings routes Nostr relays, Kaspa witness receipt requests, media downloads and Blossom uploads, and `api.kaspa.org` over Tor. Mesh traffic never goes over Tor.
-- Emergency wipe: triple tap the app mark at the top of the Nearby screen to erase local data.
+- Self-custody wallet: a single 24-word BIP-39 recovery phrase derives both your Kaspa wallet (`m/44'/111111'/0'/0/0`) and your Base wallet (`m/44'/60'/0'/0/0` for USDC and ETH). Keys remain on-device, encrypted at rest using Android Keystore AES-256-GCM and Tink XChaCha20-Poly1305.
+- Offline payment verification: an offline Kaspa payment is final only once confirmed on-chain. While offline, chat and activity cards may show relay-witnessed acceptance (`Verified on Kaspa via relay`), while your spendable balance updates only after your own phone verifies the transaction directly on-chain.
+- End-to-end private messaging: direct messages, Circles, and payment notices use hybrid post-quantum `pq1:` (`ML-KEM-768` + NIP-44 v2) over NIP-17 with fail-closed key pinning (`pq_pins.db`), preventing silent classical downgrade for pinned contacts.
+- Offline Bluetooth LE transport: nearby devices connect over BLE L2CAP CoC using rotating anonymous beacons, an ephemeral hybrid `X25519 + ML-KEM-768` handshake (keys zeroed on disconnect), and a transcript-bound BIP-340 signed `HELLO` inside the tunnel to block passive quantum harvesting and active peer spoofing.
+- Relay isolation: phones carrying sealed envelopes for nearby offline peers cannot decrypt sealed messages and cannot modify already-signed Kaspa transactions.
+- Encrypted backups: exported `.kyrnbackup` files holding your Nostr account key and wallet seed are encrypted with Argon2id and ChaCha20-Poly1305.
+- Optional fail-closed Tor mode: built-in Arti Tor is off by default. When enabled in Settings, all online traffic (Nostr relays, media downloads and Blossom uploads, Base and Kaspa endpoints, witness receipts, and price lookups) routes strictly over Tor with zero clearnet fallback. Local Bluetooth sync stays local.
+- Quick local data clear: triple-tapping the Kyrn mark at the top of the Nearby screen triggers a confirmed wipe of all local keys, wallet state, messages, caches, and feed signals.
 
-## Code review
+## Reproducible releases
 
-Before the first release, the wallet, payment and mesh code went through dozens of rounds of security review. They turned up about 380 issues. Each one was fixed, or written down with the reason it was left as it is.
-
-## Releases
-
-Release APKs are built by CI unsigned and then signed by the maintainer's own key. The APK's SHA-256 checksum is published with each release so you can check the file before installing it.
+Release APKs and AABs are built twice from scratch in CI, verified byte-for-byte reproducible, attested by GitHub alongside `KYRN_BUILDINFO.json`, `KYRN_SBOM.cdx.json`, and `KYRN_SHA256SUMS.unsigned`, and signed offline by the maintainer's release key.

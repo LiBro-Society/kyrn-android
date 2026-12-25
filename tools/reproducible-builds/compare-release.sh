@@ -7,12 +7,12 @@ SECOND_DIR="${2:?usage: compare-release.sh FIRST_DIR SECOND_DIR}"
 
 artifacts=(
   BUILDINFO.json
+  SBOM.cdx.json
   SHA256SUMS.unsigned
   kyrn-android-arm64-unsigned.apk
   kyrn-android-armv7-unsigned.apk
   kyrn-android-release-unsigned.aab
   kyrn-android-universal-unsigned.apk
-  kyrn-android-x86-unsigned.apk
   kyrn-android-x86_64-unsigned.apk
 )
 

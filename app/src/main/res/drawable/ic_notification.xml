@@ -4,7 +4,6 @@
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
-    <!-- Kyrn 24dp monochrome status-bar notification icon -->
     <path
         android:fillColor="#FFFFFFFF"
         android:pathData="M 3.5 6.25 L 8.23 2.82 L 8.23 8.36 L 3.5 12.56 Z" />

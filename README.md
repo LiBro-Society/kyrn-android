@@ -1,23 +1,46 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/kyrn-lockup-dark.svg">
-    <img src="docs/images/kyrn-lockup-light.svg" alt="Kyrn" width="420">
+    <img src="docs/images/kyrn-lockup-light.svg" alt="Kyrn" width="404">
   </picture>
 </p>
 
 <p align="center">
-  Offline social, private messaging, and Kaspa payments for Android.
+  Zero ads, no sign-up, no phone or email, no shadowbans
 </p>
 
 <p align="center">
   <a href="https://github.com/LiBro-Society/kyrn-android/releases">Download</a> ·
   <a href="docs/reproducible-builds.md">Reproducible builds</a> ·
   <a href="SECURITY.md">Security</a> ·
-  <a href="PRIVACY_POLICY.md">Privacy policy</a> ·
-  <a href="LICENSE.md">GPL-3.0</a>
+  <a href="PRIVACY_POLICY.md">Privacy</a> ·
+  <a href="LICENSE.md">MPL-2.0</a>
 </p>
 
-Kyrn works offline over a local mesh and online over Nostr and the Kaspa network. There is no account sign-up, no central server holding your messages or funds, and no tracking or ads.
+Kyrn is a free, open-source social app for Android. Open it and start using your feed, private Circles, direct messages, and 1-tap tipping right away. When cell service or Wi-Fi drops, Kyrn keeps working nearby over Bluetooth.
+
+## What you get
+
+### A feed that stays yours
+- Browse Following, an on-device For You feed that learns what you like right on your phone without sending your activity to any server, and private Circles for close groups of friends.
+- Publish posts, replies, quotes, and photos over the open Nostr network. No company controls your followers or can shadowban your account.
+- Photos upload to open media servers (Blossom) with location and camera details (EXIF data) stripped automatically.
+
+### Works even with no signal
+- Stay connected at concerts, on flights, or during outages using direct Bluetooth with nearby Kyrn phones.
+- Message friends, share posts on a nearby feed, and use a 7-day local board without cell service or Wi-Fi.
+- Nearby phones that have internet can pass encrypted messages, posts, and payments along automatically. A relaying phone cannot read your messages or alter a payment.
+
+### 1-tap tips and direct payments
+- Tip posts or pay friends straight from your phone in USDC or ETH on Base, or KAS on Kaspa. Creators keep 100% with no platform cut or bank middleman.
+- Your keys stay on your device. One 24-word recovery phrase backs up both wallets, and you can export a password-encrypted backup file for your account and wallet anytime.
+- Offline Kaspa payments travel over Bluetooth to a nearby online Kyrn phone to be sent to the network. Your spendable balance updates once your own phone reconnects and confirms the payment.
+
+### Private by default
+- Direct messages, Circles, and nearby Bluetooth connections use end-to-end post-quantum encryption. See [SECURITY.md](SECURITY.md) for cryptographic details.
+- Optional built-in Tor mode (off by default) is available in Settings if you want all online traffic routed strictly through Tor, without ever falling back to a regular connection. Local Bluetooth sync always stays local.
+- Clear all local app data quickly by triple-tapping the Kyrn mark at the top of the Nearby screen (it asks to confirm first), or remove your account anytime in Settings.
+- Kyrn includes no analytics, crash reporting, or ads, and no server holds your account or funds.
 
 ## Download and verify
 
@@ -26,69 +49,41 @@ Download the latest APK from [GitHub Releases](https://github.com/LiBro-Society/
 - [`kyrn-android-arm64.apk`](https://github.com/LiBro-Society/kyrn-android/releases/latest/download/kyrn-android-arm64.apk) for most modern Android phones (smaller download).
 - [`kyrn-android-universal.apk`](https://github.com/LiBro-Society/kyrn-android/releases/latest/download/kyrn-android-universal.apk) if you are unsure which architecture your phone uses.
 
-Release APKs are built twice from scratch in CI, checked for byte-for-byte reproducibility, attested by GitHub, and signed offline by the maintainer. The published release signing certificate SHA-256 fingerprint is:
+Release APKs are built twice from scratch in CI, verified byte-for-byte reproducible, attested by GitHub alongside `KYRN_BUILDINFO.json`, `KYRN_SBOM.cdx.json`, and `KYRN_SHA256SUMS.unsigned`, and signed offline by the maintainer. The published release signing certificate SHA-256 fingerprint is:
 
 ```text
 6d62416f33ec24d48ab56e61b2d3a45030c83c52c359a1819972cd8dff5a6f6b
 ```
 
-To verify the published checksums and GitHub attestations for a release:
+Verify the published checksums and GitHub attestations for a release:
 
 ```bash
-tools/reproducible-builds/verify-github-release.sh v1.0.0 --no-rebuild
+tools/reproducible-builds/verify-github-release.sh v1.2.0 --no-rebuild
 ```
 
 See [docs/reproducible-builds.md](docs/reproducible-builds.md) for full verification steps and local container rebuilds.
 
-## Features
-
-### Messaging and local mesh
-- Connect offline over Bluetooth LE and local Wi-Fi or LAN, including a phone's own hotspot. Messages can hop across up to 7 nearby devices.
-- End-to-end encrypted 1-to-1 private chats over the local mesh (Noise protocol) and over the internet (Nostr NIP-17).
-- Send photos 1-to-1 offline over the mesh, automatically downscaled with EXIF metadata removed, or online via open Blossom media servers.
-- Nearby phones with internet access can help pass along sealed messages, signed Nostr posts, and already-signed Kaspa payments for nearby offline users. A relaying phone cannot read sealed messages, alter a signed payment, or touch your funds.
-
-### Social
-- Home feed, profiles, follows, replies, quotes, and deletion for your own posts over Nostr.
-- Circles for private encrypted groups.
-- A 7-day local board and a nearby feed shared directly over the mesh.
-
-### Kaspa wallet and payments
-- Self-custody Kaspa wallet backed up by a 24-word BIP-39 recovery phrase (derivation path `m/44'/111111'/0'/0/0`). Your keys stay on your phone.
-- Send, receive, pay inside chat, tip posts, and scan QR codes to pay.
-- Offline payments travel over the mesh to a nearby online Kyrn phone, which broadcasts the already-signed transaction to the Kaspa network (`api.kaspa.org`). While offline, chat and activity cards may show `Verified on Kaspa via relay`. Your spendable balance updates once your own phone reconnects and checks the payment directly on Kaspa.
-- Password-protected backup file for your Nostr account key and wallet seed (encrypted with Argon2id and ChaCha20-Poly1305).
-
-### Privacy and safety
-- Built-in Tor client (Arti), off by default. Turn it on in Settings to route Nostr relays, Kaspa witness receipt requests, media downloads and Blossom uploads, and `api.kaspa.org` through Tor. Local mesh traffic stays local.
-- Triple-tap the Kyrn mark at the top of the Nearby screen to quickly clear all local app data on your phone.
-- No analytics, crash reporting, ads, or custodial backend.
-
 ## Good to know
 
-- Direct messages currently work between Kyrn users.
-- Offline payments are only final once confirmed on Kaspa, so treat them like pocket cash and keep offline amounts small.
-- Kyrn runs on its own mesh network (separate from bitchat), so both phones need Kyrn installed to see each other offline. Both apps can stay installed side by side on the same phone.
-- Requires Android 8.0 (API 26) or newer. The interface is in English only.
+- Requires Android 10 (API 29) or newer. The interface is in English.
+- Offline Kaspa payments are final only once confirmed on-chain, so treat offline amounts like pocket cash.
 
 ## Permissions
 
 | Permission | Why Kyrn asks for it |
 | --- | --- |
-| Nearby devices / Bluetooth | Mesh discovery and offline messaging. |
-| Location (Android 11 and older only) | Required by older Android versions for Bluetooth scanning. Kyrn never reads or sends your location. |
-| Camera | Scanning QR codes. |
-| Photos | Attaching pictures through the Android system photo picker. |
-| Battery usage (optional) | Keeps the local mesh connected in the background. |
-| Notifications | Message and payment alerts. |
+| Nearby devices / Bluetooth | Direct offline messaging and nearby feed sync. |
+| Location (Android 10-11 only) | Required by Android 10-11 for Bluetooth LE scanning. Kyrn never reads or sends your location. |
+| Camera (optional) | Scanning QR codes. |
+| Notifications | Message, payment, and active nearby sync notifications. |
 
-Kyrn never asks for microphone access and does not record audio. See [PRIVACY_POLICY.md](PRIVACY_POLICY.md) and [SECURITY.md](SECURITY.md) for details.
+Kyrn uses the Android system photo picker (no storage permission needed) and never asks for microphone access. See [PRIVACY_POLICY.md](PRIVACY_POLICY.md) and [SECURITY.md](SECURITY.md) for full details.
 
 ## Building from source
 
 Prerequisites:
 - JDK 21
-- Android SDK (`compileSdk 37`, `targetSdk 37`, `minSdk 26`)
+- Android SDK (`compileSdk 37`, `targetSdk 37`, `minSdk 29`)
 
 Build the debug APK and run unit tests:
 
@@ -99,23 +94,15 @@ cd kyrn-android
 ./gradlew testDebugUnitTest
 ```
 
-### Rebuilding the Tor native library
+### Rebuilding the embedded Tor library
 
-The embedded Arti Tor native libraries (`libarti_android.so`) can be rebuilt from source using the scripts in `tools/arti-build`:
+The optional Tor native libraries (`libkyrn_arti.so`) are built from Rust JNI glue in `tools/kyrn-arti` pinning `arti-client 0.49.0` (Arti 2.9.0):
 
 ```bash
-tools/arti-build/rebuild-in-container.sh
-tools/arti-build/verify-checksums.sh
+tools/kyrn-arti/build-kyrn-arti.sh
+tools/kyrn-arti/verify-checksums.sh
 ```
-
-See [tools/arti-build/README.md](tools/arti-build/README.md) for details.
 
 ## License
 
-Kyrn is licensed under the GNU General Public License v3.0 (GPL-3.0). See [LICENSE.md](LICENSE.md) for the full license text and [NOTICE](NOTICE) for copyright information, source code offers, and third-party licenses.
-
-## Built on
-
-- [bitchat-android](https://github.com/permissionlesstech/bitchat-android) by permissionlesstech (GPL-3.0) is the base Android app.
-- Some courier, gateway, and Nostr carrier code was ported from bitchat for iOS (Unlicense).
-- The Kaspa address, signing, Schnorr, fee, mass, and UTXO code comes from KaPay-Android by KaspaSilver (MIT).
+Kyrn is licensed under the Mozilla Public License 2.0 (MPL-2.0). See [LICENSE.md](LICENSE.md) for the full license text and [NOTICE](NOTICE) for copyright information and third-party attributions.

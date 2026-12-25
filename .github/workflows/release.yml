@@ -47,6 +47,9 @@ jobs:
             exit 1
           fi
 
+      - name: Verify GitHub Action commit SHA pinning
+        run: tools/reproducible-builds/verify-workflow-pins.sh
+
       - name: Validate the Gradle wrapper
         uses: gradle/actions/setup-gradle@3f131e8634966bd73d06cc69884922b02e6faf92 # v6.2.0
         with:
@@ -98,6 +101,8 @@ jobs:
           mkdir "$RUNNER_TEMP/attestation-subjects"
           cp "$RUNNER_TEMP/release-a/BUILDINFO.json" \
             "$RUNNER_TEMP/attestation-subjects/KYRN_BUILDINFO.json"
+          cp "$RUNNER_TEMP/release-a/SBOM.cdx.json" \
+            "$RUNNER_TEMP/attestation-subjects/KYRN_SBOM.cdx.json"
           cp "$RUNNER_TEMP/release-a/SHA256SUMS.unsigned" \
             "$RUNNER_TEMP/attestation-subjects/KYRN_SHA256SUMS.unsigned"
           cp "$RUNNER_TEMP"/release-a/kyrn-android-*-unsigned.apk \

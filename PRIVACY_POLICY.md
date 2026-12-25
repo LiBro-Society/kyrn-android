@@ -2,63 +2,61 @@
 
 ## Summary
 
-Kyrn does not collect, sell, or share your data. There is no account registration, no analytics, no crash reporting, no ads, and no custodial backend. Your keys, wallet seed, messages, and settings stay on your device unless you send them over the local mesh or online networks.
+Kyrn does not collect, sell, or share your personal data. There is no account sign-up, no phone number or email required, no analytics, no crash reporting, no ads, and no custodial backend. Your keys, wallet seed, messages, on-device feed preferences, and settings stay on your phone unless you choose to publish or send them over Bluetooth or online networks.
 
 ## What is stored on your device
 
-- Nostr account key, profile, follow list, Circles, feeds, 7-day local board posts, and messages.
-- Non-custodial Kaspa wallet: 24-word BIP-39 seed (path `m/44'/111111'/0'/0/0`), Kaspa addresses, balances, UTXOs, and payment history. Your keys and seed stay on the phone.
-- Sent or received photos, your own queued offline Kaspa transactions, and queued courier or gateway items (sealed messages for other users and signed Nostr events; forwarded Kaspa transactions for others are held in memory only).
-- Optional backup file, if you export one, holding your Nostr account key and wallet seed encrypted with Argon2id and ChaCha20-Poly1305.
+- Your Nostr account key, profile, follow list, Circles, feeds, 7-day local board posts, and direct messages.
+- Local `For You` ranking signals and topic preferences, which never leave your phone and are erased when you remove your account, switch accounts, or clear app data.
+- Self-custody wallet state: a single 24-word BIP-39 recovery phrase deriving your Kaspa wallet (`m/44'/111111'/0'/0/0`) and your Base wallet for USDC and ETH (`m/44'/60'/0'/0/0`), along with addresses, balances, and payment history. Your seed and private keys never leave your device.
+- Queued offline Bluetooth envelopes (sealed `kind 1059` messages, signed `kind 30078` post-quantum prekeys, signed `kind 1` nearby posts, and signed Kaspa transactions or witness receipts).
+- An optional `.kyrnbackup` file, if you choose to export one, storing your Nostr account key and wallet seed encrypted with Argon2id and ChaCha20-Poly1305.
 
-## Who your phone talks to
+## Networks your phone talks to
 
-Depending on what you use, your phone talks directly to these networks and services:
+Depending on what you use, your phone connects directly to the networks below.
 
-### Local mesh (Bluetooth LE, local Wi-Fi or LAN)
-- Nearby phones running Kyrn can see your mesh identity, display name, public mesh posts (such as the nearby feed and 7-day local board), and signal strength.
-- 1-to-1 private messages over the mesh are encrypted with the Noise protocol (XX, X25519, ChaCha20-Poly1305). Offline 1-to-1 photos are downscaled and have EXIF metadata removed before sending.
-- If your phone acts as a courier or gateway, or uses another phone as one, carrying phones cannot read sealed messages and cannot change an already-signed Kaspa transaction.
+### Offline Bluetooth LE sync
+
+Nearby phones running Kyrn discover each other using rotating anonymous BLE beacons and establish an ephemeral hybrid `X25519 + ML-KEM-768` encrypted L2CAP CoC tunnel before exchanging signed `HELLO` identities or envelope inventories. Direct messages and Circles are end-to-end encrypted with hybrid post-quantum `pq1:` (`ML-KEM-768` + NIP-44 v2) over NIP-17. When a nearby phone relays sealed envelopes for an offline user, it cannot read sealed messages and cannot alter an already-signed Kaspa transaction.
 
 ### Nostr relays
-- Default relays: `kyrn-relay-756959197711.us-east1.run.app` (operated by Kyrn for regional starter packs and bridged public feeds), `relay.primal.net`, `nos.lol`, `relay.snort.social`, `relay.nostr.net`, `nostr.mom`, and `purplepag.es` (used for profile lookups). The app also connects to relays listed in your own and followed accounts' Nostr relay lists (NIP-65).
-- Relays can see your IP address (unless Tor is on), your public posts, your profile and follows, and your encrypted NIP-17 gift-wrapped DMs (they cannot see DM content).
+
+Default relays include `relay.kyrn.app` (operated for starter packs, category packs, and public feeds), `relay.primal.net`, `nos.lol`, `relay.nostr.net`, `nostr.mom`, `relay.snort.social`, and `purplepag.es` (profile lookups). The app also connects to relays listed in your own and followed accounts' Nostr relay lists (NIP-65), and fetches `https://<domain>/.well-known/nostr.json` when verifying a profile's NIP-05 identifier. Relays see your IP address (unless Tor mode is on), your public posts, your profile and follow list, and your encrypted NIP-17 gift-wrapped DMs, though relays cannot read DM contents.
 
 ### Media servers
-- Uploads use your Nostr Blossom server list (kind 10063) if set, otherwise `blossom.nostr.build` and `24242.io`.
-- When loading post, profile, or chat media (on by default in Settings), your phone fetches HTTPS images and videos directly from the servers hosting them. Those servers see your IP address (unless Tor is on) and the requested URL.
 
-### Kaspa network
-- The wallet connects to `api.kaspa.org` for balances, UTXOs, confirmations, and transaction broadcast. It sees your Kaspa addresses, broadcast transactions, and your IP address (unless Tor is on).
-- To help offline peers confirm incoming or handed-off payments immediately, an online sender or nearby gateway may request a signed witness receipt from `kyrn-relay-756959197711.us-east1.run.app` for the accepted transaction ID and recipient address. It sees that query and your IP address (unless Tor is on), and never receives your private keys or seed.
-- Links to `explorer.kaspa.org` open in your browser only when you tap them.
+Photo uploads use your Nostr Blossom server list (`kind 10063`) if set, otherwise `blossom.nostr.build` and `24242.io`. EXIF metadata is stripped before upload. When loading post, profile, or chat media (on by default in Settings), your phone fetches HTTPS images and videos directly from the hosting servers, which see your IP address (unless Tor mode is on) and the requested URL.
 
-## Tor (Arti)
+### Base and Kaspa payment networks
 
-Kyrn includes Arti, a built-in Tor client. Tor is off by default. You can switch it on in Settings. When Tor is on, it routes Nostr relays, Kaspa witness receipt requests, media downloads and Blossom uploads, and `api.kaspa.org` traffic over Tor. Mesh traffic never goes over Tor.
+For Base (USDC and ETH), the app connects to `mainnet.base.org` (fallback `base-rpc.publicnode.com`) for balances, gas estimates, and transaction broadcast, and `base-history.kyrn.app` for payment history. Links to `basescan.org` open in your browser only when you tap them.
+
+For Kaspa (KAS), the app connects to `api.kaspa.org` (fallback `kaspa-api.kyrn.app`) for balances, UTXOs, confirmations, and transaction broadcast. For offline payments, an online sender or nearby relaying phone may request a signed witness receipt from Kyrn's witness service (`witness.kyrn.app`) for the transaction ID and recipient address (never private keys or seed). Links to `explorer.kaspa.org` open in your browser only when you tap them.
+
+To display USD values, the app fetches public reference prices from `api.coingecko.com`, `api.kaspa.org`, and `api.coinbase.com`. Each endpoint sees the relevant query and your IP address (unless Tor mode is on).
+
+## Optional Tor mode (Arti)
+
+Kyrn includes Arti, a built-in Tor client that is off by default. If you turn Tor mode on in Settings, all online traffic above (Nostr relays, media downloads and uploads, Base and Kaspa endpoints, witness receipts, and price lookups) routes fail-closed over Tor with zero clearnet fallback. Local Bluetooth sync stays local and never goes over Tor.
 
 ## Permissions
 
-- Nearby devices / Bluetooth: used for mesh discovery and messaging.
-- Location: requested only on Android 11 and older, because Android requires it for Bluetooth scanning there. The app never reads or sends your location.
-- Camera: used for scanning QR codes.
-- Photos: used for attaching pictures (via the system photo picker).
-- Battery usage (optional): lets the mesh stay connected in the background.
-- Notifications: used for message and payment alerts.
-- The app does not ask for the microphone and does not record audio.
+- Nearby devices / Bluetooth: offline discovery and direct Bluetooth sync.
+- Location (Android 10-11 only): required by Android 10-11 to scan for Bluetooth LE devices. Kyrn never reads or sends your location.
+- Camera (optional): scanning QR codes.
+- Notifications: message, payment, and active nearby sync notifications.
+
+Kyrn uses the Android system photo picker (no storage permission required) and never requests microphone access.
 
 ## Deleting your data
 
-- Direct messages and Circles: you can delete individual messages, whole conversations, Circle posts or replies, or leave and delete a Circle from your phone. Other participants keep their own copies.
-- Your own Nostr posts: deleting a post removes it from your phone (including any local board copy) and sends a NIP-09 deletion request (`kind 5`) to Nostr relays.
-- Remove account: clears local account, wallet, and message data from your device.
-- Emergency wipe: triple tap the app mark at the top of the Nearby screen to erase local data.
-- Uninstall: uninstalling the app removes all local app data from your device.
+You can delete individual direct messages, conversations, Circle posts or replies, or leave a Circle on your phone; other participants keep their own copies. Deleting your own Nostr post removes it from your phone (including any local board copy) and sends a NIP-09 deletion request (`kind 5`) to Nostr relays.
 
-Relays and other Nostr clients are not required to honor NIP-09 deletion requests, so copies of published Nostr posts may remain on other servers. Kaspa transactions cannot be erased, and photos uploaded to Blossom servers remain on those servers.
+To remove an account from your phone, use Remove account in Settings. To wipe all local accounts, keys, messages, and app data at once, triple-tap the Kyrn mark at the top of the Nearby screen (and confirm) or uninstall the app. Public Nostr relays are not required to honor NIP-09 deletion requests, blockchain transactions on Base and Kaspa are permanent, and photos uploaded to Blossom servers remain on those servers.
 
 ## Contact
 
 - Source code: https://github.com/LiBro-Society/kyrn-android
 - Issues: https://github.com/LiBro-Society/kyrn-android/issues
-- Email: Society@LiBro.gives
+- Nostr: `krypto.anarch@kyrn.app`

@@ -1,0 +1,18 @@
+name: Question
+description: Ask a question about Kyrn
+labels: ["question"]
+body:
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before posting
+      options:
+        - label: "I checked existing [open](https://github.com/LiBro-Society/kyrn-android/issues) and [closed](https://github.com/LiBro-Society/kyrn-android/issues?q=is%3Aissue+is%3Aclosed) issues."
+          required: true
+  - type: textarea
+    id: question
+    attributes:
+      label: Question
+      description: Describe what you want to know.
+    validations:
+      required: true

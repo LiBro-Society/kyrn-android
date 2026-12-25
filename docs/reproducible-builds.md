@@ -19,7 +19,7 @@ AAB locally, then manually publish those exact files.
 - Android platform, Platform Tools, and Build Tools archives by filename and
   SHA-256, plus the accepted SDK license-text SHA-1 required to use them
 - Kotlin/JVM toolchain and bytecode target
-- Arti source tag and full commit, stable native build epoch, Rust, `cargo-ndk`,
+- crates.io `arti-client` version, stable native build epoch, Rust, `cargo-ndk`,
   Android NDK, Cargo lockfile, digest-pinned Rust builder image, and immutable
   Debian package snapshot
 - immutable full commit SHAs for every third-party GitHub Action
@@ -48,15 +48,16 @@ The authoritative pins are:
 - `app/gradle.lockfile`
 - `gradle/verification-metadata.xml`
 - `tools/reproducible-builds/TOOLCHAIN.env`
-- `tools/arti-build/TOOLCHAIN.env`
-- `tools/arti-build/Cargo.lock`
+- `tools/kyrn-arti/Cargo.toml`
+- `tools/kyrn-arti/Cargo.lock`
+- `tools/kyrn-arti/SHA256SUMS`
 
 ## Reproduce a release locally
 
 Requirements are Git, Docker with Linux/amd64 support, more than 8 GiB of memory
 available to the Docker VM (16 GiB recommended), and enough free space for the
 Android and Gradle images and dependencies. R8's single-threaded deterministic
-mode can exceed an 8 GiB Docker memory limit while optimizing the phone app.
+mode can exceed an 8 GiB Docker memory limit while optimizing the release build.
 
 ```bash
 git clone https://github.com/LiBro-Society/kyrn-android.git
@@ -68,9 +69,10 @@ tools/reproducible-builds/build-in-container.sh \
 
 The output contains:
 
-- unsigned APKs for arm64, armv7, x86, x86_64, and universal installs
+- unsigned APKs for arm64, armv7, x86_64, and universal installs
 - `kyrn-android-release-unsigned.aab`
 - `BUILDINFO.json`
+- `SBOM.cdx.json`
 - `SHA256SUMS.unsigned`
 
 The output directory must not already contain files. The script rejects a dirty
@@ -189,7 +191,7 @@ inputs. Compiled artifacts and dependency metadata remain checksum-verified.
 When changing Gradle, update the wrapper and independently verify the new
 distribution SHA-256. When changing JDK or Android tools, update the exact
 version, archive checksum, and base-image digest together. Native updates follow
-[`tools/arti-build/README.md`](../tools/arti-build/README.md).
+[`tools/kyrn-arti/build-kyrn-arti.sh`](../tools/kyrn-arti/build-kyrn-arti.sh).
 
 ## References
 

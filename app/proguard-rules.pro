@@ -1,24 +1,11 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
--keep class com.bitchat.android.protocol.** { *; }
--keep class com.bitchat.android.crypto.** { *; }
+-keep class app.kyrn.protocol.** { *; }
 -dontwarn org.bouncycastle.**
 -keep class org.bouncycastle.** { *; }
 
-# Keep SecureIdentityStateManager from being obfuscated to prevent reflection issues
--keep class com.bitchat.android.identity.SecureIdentityStateManager {
-    private android.content.SharedPreferences prefs;
-    *;
-}
+-keep class app.kyrn.nostr.** { *; }
+-keep class app.kyrn.identity.** { *; }
+-keep class app.kyrn.link.** { *; }
 
-# Keep all classes that might use reflection
--keep class com.bitchat.android.favorites.** { *; }
--keep class com.bitchat.android.nostr.** { *; }
--keep class com.bitchat.android.identity.** { *; }
-
-# Gson R8 full-mode rules: preserve generic signatures (TypeToken & List<T> fields),
-# inner-class metadata, and @SerializedName annotations.
 -keepattributes Signature, InnerClasses, EnclosingMethod, RuntimeVisibleAnnotations, AnnotationDefault
 -keep class com.google.gson.reflect.TypeToken { *; }
 -keep class * extends com.google.gson.reflect.TypeToken { *; }
@@ -30,50 +17,36 @@
     @com.google.gson.annotations.SerializedName <fields>;
 }
 
-# Keep Kaspa money-code DTOs, UtxoMath.RestUtxoGuard, and wallet models/enums
--keep class com.bitchat.android.kaspa.core.** { *; }
--keep class com.bitchat.android.kaspa.** { *; }
+-keep class app.kyrn.kaspa.core.** { *; }
+-keep class app.kyrn.kaspa.** { *; }
 
-# Keep Gson DTOs and reflection targets across shell, feed, gateway, circles, services, and geohash
--keep class com.bitchat.android.shell.ChatPaymentEntry { *; }
--keep class com.bitchat.android.feed.media.PendingPhotoPost { *; }
--keep class com.bitchat.android.feed.media.PendingPhotoPost$* { *; }
--keep class com.bitchat.android.feed.FeedPost { *; }
--keep class com.bitchat.android.feed.ProfileData { *; }
--keep class com.bitchat.android.feed.ProfileEdits { *; }
--keep class com.bitchat.android.feed.PortableBackup$* { *; }
--keep class com.bitchat.android.gateway.** { *; }
--keep class com.bitchat.android.circles.** { *; }
--keep class com.bitchat.android.services.SeenMessageStore$* { *; }
--keep class com.bitchat.android.geohash.LocationChannelManager$PersistedChannel { *; }
--keep class com.bitchat.android.geohash.OpenStreetMapGeocoderProvider$* { *; }
+-keep class app.kyrn.shell.ChatPaymentEntry { *; }
+-keep class app.kyrn.shell.BaseChatPaymentEntry { *; }
+-keep class app.kyrn.feed.media.PendingPhotoPost { *; }
+-keep class app.kyrn.feed.media.PendingPhotoPost$* { *; }
+-keep class app.kyrn.feed.FeedPost { *; }
+-keep class app.kyrn.feed.ProfileData { *; }
+-keep class app.kyrn.feed.ProfileEdits { *; }
+-keep class app.kyrn.feed.CategoryPacks$CategoryPack { *; }
+-keep class app.kyrn.feed.PortableBackup$* { *; }
+-keep class app.kyrn.gateway.** { *; }
+-keep class app.kyrn.circles.** { *; }
 
-# Room loads generated database implementations by name and invokes their no-argument
-# constructors reflectively. R8 full-mode can otherwise optimize away WorkDatabase_Impl's
-# constructor, causing AndroidX Startup to crash before Application.onCreate.
--keepclassmembers class * extends androidx.room.RoomDatabase {
-    <init>();
+-keep class app.kyrn.net.KyrnArtiBridge { *; }
+-keepclasseswithmembernames class app.kyrn.net.KyrnArtiBridge {
+    native <methods>;
 }
 
-# ML Kit discovers Firebase component registrars from manifest metadata and calls
-# their no-argument constructors reflectively. Keeping the class alone does not
-# retain that constructor in R8 full mode, leaving BarcodeScanning without its
-# registered components and crashing when the verification scanner opens.
--keepclassmembers class * implements com.google.firebase.components.ComponentRegistrar {
-    public <init>();
+-keep class fr.acinq.secp256k1.** { *; }
+-keepclasseswithmembernames class fr.acinq.secp256k1.** {
+    native <methods>;
 }
 
-# Keep Tor implementation (always included)
--keep class com.bitchat.android.net.RealTorProvider { *; }
-
-# Arti (Custom Tor implementation in Rust) ProGuard rules
--keep class info.guardianproject.arti.** { *; }
--keep class org.torproject.arti.** { *; }
--keepnames class org.torproject.arti.**
--dontwarn info.guardianproject.arti.**
--dontwarn org.torproject.arti.**
-
-# Fix for AbstractMethodError on API < 29 where LocationListener methods are abstract
--keepclassmembers class * implements android.location.LocationListener {
-    public <methods>;
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+    public static int w(...);
+    public static int e(...);
+    public static int wtf(...);
 }

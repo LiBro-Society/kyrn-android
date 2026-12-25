@@ -1,0 +1,3 @@
+ce24c2cb95b212370dfd7fe13c21f50168ab549ccb1ab5aebbf194bf40466819  app/src/main/jniLibs/arm64-v8a/libkyrn_arti.so
+ce1c6908583962ccf4958294d0f8984e1102f2373cc368f770af1dc51b482492  app/src/main/jniLibs/armeabi-v7a/libkyrn_arti.so
+3ec18d724ecb5798ede234895272f33d9e6320e492f8d3da3dda2650fb1ee044  app/src/main/jniLibs/x86_64/libkyrn_arti.so

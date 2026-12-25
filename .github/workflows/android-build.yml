@@ -11,6 +11,10 @@ on:
         description: Run app feature and core package unit tests
         type: boolean
         default: false
+      build_kyrn_arti:
+        description: Build libkyrn_arti.so (arm64-v8a, armeabi-v7a, x86_64) and upload Cargo.lock + SHA256SUMS
+        type: boolean
+        default: false
   push:
     branches: [main, develop]
   pull_request:
@@ -20,7 +24,7 @@ permissions:
   contents: read
 
 env:
-  SETUP_JAVA_VERSION: 21.0.11+10.0.LTS
+  SETUP_JAVA_VERSION: '21'
 
 jobs:
   verify:
@@ -36,14 +40,20 @@ jobs:
       - name: Set up pinned JDK
         uses: actions/setup-java@03ad4de0992f5dab5e18fcb136590ce7c4a0ac95 # v5
         with:
-          distribution: temurin
+          distribution: zulu
           java-version: ${{ env.SETUP_JAVA_VERSION }}
 
       - name: Set up and validate Gradle
         uses: gradle/actions/setup-gradle@3f131e8634966bd73d06cc69884922b02e6faf92 # v6.2.0
 
+      - name: Verify GitHub Action commit SHA pinning
+        run: tools/reproducible-builds/verify-workflow-pins.sh
+
       - name: Verify native library inputs
-        run: tools/arti-build/verify-checksums.sh
+        run: tools/kyrn-arti/verify-checksums.sh
+
+      - name: Run SBOM generator unit tests
+        run: python3 -m unittest tools/reproducible-builds/test_generate_sbom.py
 
       - name: Run unit tests
         run: ./gradlew testDebugUnitTest
@@ -80,22 +90,32 @@ jobs:
       - name: Set up pinned JDK
         uses: actions/setup-java@03ad4de0992f5dab5e18fcb136590ce7c4a0ac95 # v5
         with:
-          distribution: temurin
+          distribution: zulu
           java-version: ${{ env.SETUP_JAVA_VERSION }}
 
       - name: Set up and validate Gradle
         uses: gradle/actions/setup-gradle@3f131e8634966bd73d06cc69884922b02e6faf92 # v6.2.0
 
+      - name: Verify GitHub Action commit SHA pinning
+        run: tools/reproducible-builds/verify-workflow-pins.sh
+
       - name: Run app feature unit tests
         run: >
           ./gradlew :app:testDebugUnitTest
-          --tests 'com.bitchat.android.kaspa.*'
-          --tests 'com.bitchat.android.feed.*'
-          --tests 'com.bitchat.android.circles.*'
-          --tests 'com.bitchat.android.shell.*'
-          --tests 'com.bitchat.android.gateway.*'
-          --tests 'com.bitchat.android.courier.*'
-          --tests 'com.bitchat.android.features.*'
+          --tests 'app.kyrn.kaspa.*'
+          --tests 'app.kyrn.wallet.*'
+          --tests 'app.kyrn.base.*'
+          --tests 'app.kyrn.feed.*'
+          --tests 'app.kyrn.circles.*'
+          --tests 'app.kyrn.shell.*'
+          --tests 'app.kyrn.gateway.*'
+          --tests 'app.kyrn.features.*'
+          --tests 'app.kyrn.net.*'
+          --tests 'app.kyrn.link.*'
+          --tests 'app.kyrn.security.*'
+          --tests 'app.kyrn.ManifestHardeningTest'
+          --tests 'app.kyrn.AppCoordinatorPanicWipeTest'
+          --tests 'app.kyrn.VerifyLinkRemovedTest'
 
       - name: Archive app feature test reports
         if: always()
@@ -108,15 +128,15 @@ jobs:
         run: |
           set +e
           failed_pkgs=""
-          for pkg in favorites mesh model nostr protocol geohash onboarding service services identity ui wifiaware; do
-            echo "::group::Testing com.bitchat.android.${pkg}"
-            ./gradlew :app:testDebugUnitTest --tests "com.bitchat.android.${pkg}.*" --continue
+          for pkg in board contracts crypto identity model nostr protocol service services ui update; do
+            echo "::group::Testing app.kyrn.${pkg}"
+            ./gradlew :app:testDebugUnitTest --tests "app.kyrn.${pkg}.*" --continue
             status=$?
             mkdir -p "app/build/package-reports/${pkg}"
             cp -r app/build/reports/tests/. "app/build/package-reports/${pkg}/" 2>/dev/null || true
             cp -r app/build/test-results/. "app/build/package-reports/${pkg}/" 2>/dev/null || true
             if [ "$status" -ne 0 ]; then
-              echo "::error::Package com.bitchat.android.${pkg} failed (exit ${status})"
+              echo "::error::Package app.kyrn.${pkg} failed (exit ${status})"
               failed_pkgs="${failed_pkgs} ${pkg}"
             fi
             echo "::endgroup::"
@@ -139,17 +159,20 @@ jobs:
 
   build-debug:
     name: Build debug APK
-    if: ${{ !inputs.run_own_tests }}
+    if: ${{ !inputs.run_own_tests && !inputs.build_kyrn_arti }}
     runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout code
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
+      - name: Verify GitHub Action commit SHA pinning
+        run: tools/reproducible-builds/verify-workflow-pins.sh
+
       - name: Set up pinned JDK
         uses: actions/setup-java@03ad4de0992f5dab5e18fcb136590ce7c4a0ac95 # v5
         with:
-          distribution: temurin
+          distribution: zulu
           java-version: ${{ env.SETUP_JAVA_VERSION }}
 
       - name: Set up and validate Gradle
@@ -195,7 +218,7 @@ jobs:
       - name: Set up pinned JDK
         uses: actions/setup-java@03ad4de0992f5dab5e18fcb136590ce7c4a0ac95 # v5
         with:
-          distribution: temurin
+          distribution: zulu
           java-version: ${{ env.SETUP_JAVA_VERSION }}
 
       - name: Set up and validate Gradle
@@ -236,3 +259,50 @@ jobs:
 
       - name: Compare every canonical byte
         run: tools/reproducible-builds/compare-release.sh "$RUNNER_TEMP/release-a" "$RUNNER_TEMP/release-b"
+
+  build-kyrn-arti:
+    name: Build libkyrn_arti.so (Arti 2.9.0)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_kyrn_arti }}
+    timeout-minutes: 45
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Install Rust Android targets and cargo-ndk
+        run: |
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+          cargo install --locked cargo-ndk
+
+      - name: Locate Android NDK and build libkyrn_arti.so
+        run: |
+          set -euo pipefail
+          NDK_DIR="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          if [ -z "$NDK_DIR" ] && [ -d "${ANDROID_HOME:-/usr/local/lib/android/sdk}/ndk" ]; then
+            NDK_DIR="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/ndk" -maxdepth 1 -mindepth 1 -type d | sort -Vr | head -1)"
+          fi
+          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
+            echo "error: Android NDK not found on runner" >&2
+            exit 1
+          fi
+          echo "Using ANDROID_NDK_HOME=$NDK_DIR"
+          export ANDROID_NDK_HOME="$NDK_DIR"
+          if [ ! -f tools/kyrn-arti/Cargo.lock ]; then
+            (cd tools/kyrn-arti && cargo generate-lockfile)
+          fi
+          bash tools/kyrn-arti/build-kyrn-arti.sh
+          bash tools/kyrn-arti/verify-checksums.sh
+
+      - name: Upload libkyrn_arti.so, Cargo.lock, and SHA256SUMS
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: kyrn-arti-native-${{ github.sha }}
+          path: |
+            app/src/main/jniLibs/arm64-v8a/libkyrn_arti.so
+            app/src/main/jniLibs/armeabi-v7a/libkyrn_arti.so
+            app/src/main/jniLibs/x86_64/libkyrn_arti.so
+            tools/kyrn-arti/Cargo.lock
+            tools/kyrn-arti/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14

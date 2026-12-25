@@ -1,0 +1,854 @@
+package app.kyrn.link.sync
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.DatabaseErrorHandler
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteDatabaseCorruptException
+import android.database.sqlite.SQLiteOpenHelper
+import app.kyrn.nostr.toHexString
+import java.io.File
+
+enum class StageOutcome {
+    STAGED,
+    DUPLICATE,
+    EXPIRED,
+    RATE_LIMITED,
+    BUFFER_FULL,
+    WIPE_STALE
+}
+
+enum class EnqueueOutcome {
+    INSERTED,
+    ALREADY_PRESENT,
+    REJECTED
+}
+
+data class FlushResult(
+    val flushedIds: Set<String>,
+    val flushedCount: Int,
+    val rejectedCount: Int,
+    val stale: Boolean,
+    val failed: Boolean = false
+)
+
+class BurstStagingSession internal constructor(
+    internal val generation: Long,
+    private val maxEnvelopes: Int,
+    private val maxBytes: Int,
+    private val maxGiftWrapsPerPeer: Int,
+    private val maxPostsPerAuthor: Int,
+    private val maxPqPrekeysPerPeer: Int,
+    private val maxKaspaPerPeer: Int,
+    private val knownPersistedIds: Set<String>,
+    persistedAuthorPostCounts: Map<String, Int>
+) {
+    private val lock = Any()
+    private val staged = LinkedHashMap<String, StoredEnvelope>()
+    private var stagedBytes = 0
+    private var giftWrapCount = 0
+    private var pqPrekeyCount = 0
+    private var kaspaCount = 0
+    private val authorPostCounts = HashMap<String, Int>(persistedAuthorPostCounts)
+
+    fun stage(envelope: StoredEnvelope, nowSec: Long): StageOutcome = synchronized(lock) {
+        if (envelope.expiresAtSec <= nowSec) return StageOutcome.EXPIRED
+        val idHex = envelope.envIdHex
+        if (idHex in staged || idHex in knownPersistedIds) return StageOutcome.DUPLICATE
+        if (staged.size >= maxEnvelopes || stagedBytes + envelope.bodySize > maxBytes) {
+            return StageOutcome.BUFFER_FULL
+        }
+        if (envelope.envType == LinkEnvelope.ENV_GIFT_WRAP_1059) {
+            if (giftWrapCount >= maxGiftWrapsPerPeer) return StageOutcome.RATE_LIMITED
+        }
+        if (envelope.envType == LinkEnvelope.ENV_PQ_PREKEY_30078) {
+            if (pqPrekeyCount >= maxPqPrekeysPerPeer) return StageOutcome.RATE_LIMITED
+        }
+        if (envelope.envType == LinkEnvelope.ENV_KASPA_HANDOFF_OR_RECEIPT) {
+            if (kaspaCount >= maxKaspaPerPeer) return StageOutcome.RATE_LIMITED
+        }
+        if (envelope.envType == LinkEnvelope.ENV_NEARBY_POST_KIND1 && !envelope.isDeletion) {
+            val author = envelope.authorPubkeyHex
+            if (author != null) {
+                val existing = authorPostCounts[author] ?: 0
+                if (existing >= maxPostsPerAuthor) return StageOutcome.RATE_LIMITED
+                authorPostCounts[author] = existing + 1
+            }
+        }
+        when (envelope.envType) {
+            LinkEnvelope.ENV_GIFT_WRAP_1059 -> giftWrapCount++
+            LinkEnvelope.ENV_PQ_PREKEY_30078 -> pqPrekeyCount++
+            LinkEnvelope.ENV_KASPA_HANDOFF_OR_RECEIPT -> kaspaCount++
+        }
+        staged[idHex] = envelope
+        stagedBytes += envelope.bodySize
+        StageOutcome.STAGED
+    }
+
+    fun stagedCount(): Int = synchronized(lock) { staged.size }
+
+    fun stagedBytes(): Int = synchronized(lock) { stagedBytes }
+
+    internal fun drainForFlush(): List<StoredEnvelope> = synchronized(lock) {
+        if (staged.isEmpty()) return emptyList()
+        val copy = ArrayList<StoredEnvelope>(staged.values)
+        staged.clear()
+        stagedBytes = 0
+        giftWrapCount = 0
+        pqPrekeyCount = 0
+        kaspaCount = 0
+        copy
+    }
+
+    fun clear() = synchronized(lock) {
+        staged.clear()
+        stagedBytes = 0
+        giftWrapCount = 0
+        pqPrekeyCount = 0
+        kaspaCount = 0
+    }
+}
+
+class EnvelopeQueue(
+    context: Context,
+    private val dbName: String = DB_NAME,
+    private val clockSec: () -> Long = { System.currentTimeMillis() / 1_000L },
+    private val maxStoredEnvelopes: Int = MAX_STORED_ENVELOPES,
+    private val maxStoredBytes: Long = MAX_STORED_BYTES,
+    private val maxStagedEnvelopes: Int = MAX_STAGED_ENVELOPES,
+    private val maxStagedBytes: Int = MAX_STAGED_BYTES,
+    private val maxGiftWrapsPerPeer: Int = MAX_GIFT_WRAPS_PER_PEER,
+    private val maxPostsPerAuthor: Int = MAX_POSTS_PER_AUTHOR,
+    private val maxPqPrekeysPerPeer: Int = MAX_PQ_PREKEYS_PER_PEER,
+    private val maxKaspaPerPeer: Int = MAX_KASPA_PER_PEER,
+    @Volatile var onHighPriorityEnqueued: (() -> Unit)? = null
+) {
+    init {
+        require(maxStoredEnvelopes >= 1) { "maxStoredEnvelopes must be >= 1" }
+        require(maxStoredBytes >= 1L) { "maxStoredBytes must be >= 1" }
+        require(maxStagedEnvelopes >= 1) { "maxStagedEnvelopes must be >= 1" }
+        require(maxStagedBytes >= 1) { "maxStagedBytes must be >= 1" }
+        require(maxGiftWrapsPerPeer >= 1) { "maxGiftWrapsPerPeer must be >= 1" }
+        require(maxPostsPerAuthor >= 1) { "maxPostsPerAuthor must be >= 1" }
+        require(maxPqPrekeysPerPeer >= 1) { "maxPqPrekeysPerPeer must be >= 1" }
+        require(maxKaspaPerPeer >= 1) { "maxKaspaPerPeer must be >= 1" }
+    }
+
+    private val appContext = context.applicationContext
+    private val lock = Any()
+    private var helper: QueueDbHelper? = null
+    private var generation = 0L
+
+    @Volatile
+    private var corrupt = false
+
+    private inner class QueueDbHelper(ctx: Context) : SQLiteOpenHelper(
+        ctx,
+        dbName,
+        null,
+        DB_VERSION,
+        DatabaseErrorHandler {
+            corrupt = true
+            throw SQLiteDatabaseCorruptException("kyrn_envelope_queue database is corrupt")
+        }
+    ) {
+        override fun onCreate(db: SQLiteDatabase) {
+            db.execSQL(
+                "CREATE TABLE $TABLE_NAME (" +
+                    "env_id TEXT PRIMARY KEY NOT NULL, " +
+                    "env_type INTEGER NOT NULL, " +
+                    "priority INTEGER NOT NULL, " +
+                    "created_at_sec INTEGER NOT NULL, " +
+                    "expires_at_sec INTEGER NOT NULL, " +
+                    "author_pubkey TEXT, " +
+                    "is_board INTEGER NOT NULL DEFAULT 0, " +
+                    "is_deletion INTEGER NOT NULL DEFAULT 0, " +
+                    "is_local INTEGER NOT NULL DEFAULT 0, " +
+                    "target_peer_id TEXT, " +
+                    "no_regossip INTEGER NOT NULL DEFAULT 0, " +
+                    "body BLOB NOT NULL, " +
+                    "body_size INTEGER NOT NULL, " +
+                    "received_seq INTEGER NOT NULL)"
+            )
+            db.execSQL("CREATE INDEX idx_env_evict ON $TABLE_NAME(priority DESC, received_seq ASC)")
+            db.execSQL("CREATE INDEX idx_env_expiry ON $TABLE_NAME(expires_at_sec ASC)")
+            db.execSQL("CREATE INDEX idx_env_author ON $TABLE_NAME(env_type, is_deletion, author_pubkey)")
+            db.execSQL("CREATE INDEX idx_env_prekey_author ON $TABLE_NAME(env_type, author_pubkey)")
+            db.execSQL(
+                "CREATE TABLE $META_TABLE (" +
+                    "key TEXT PRIMARY KEY NOT NULL, " +
+                    "value INTEGER NOT NULL)"
+            )
+        }
+
+        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+            if (oldVersion < 2) {
+                var hasIsLocal = false
+                db.rawQuery("PRAGMA table_info($TABLE_NAME)", null).use { c ->
+                    val nameIdx = c.getColumnIndex("name")
+                    while (c.moveToNext()) {
+                        if (nameIdx >= 0 && c.getString(nameIdx) == "is_local") {
+                            hasIsLocal = true
+                            break
+                        }
+                    }
+                }
+                if (!hasIsLocal) {
+                    db.execSQL("ALTER TABLE $TABLE_NAME ADD COLUMN is_local INTEGER NOT NULL DEFAULT 0")
+                }
+                db.execSQL("CREATE INDEX IF NOT EXISTS idx_env_prekey_author ON $TABLE_NAME(env_type, author_pubkey)")
+            }
+            if (oldVersion < 3) {
+                var hasTargetPeer = false
+                var hasNoReGossip = false
+                db.rawQuery("PRAGMA table_info($TABLE_NAME)", null).use { c ->
+                    val nameIdx = c.getColumnIndex("name")
+                    while (c.moveToNext()) {
+                        val name = if (nameIdx >= 0) c.getString(nameIdx) else null
+                        if (name == "target_peer_id") hasTargetPeer = true
+                        if (name == "no_regossip") hasNoReGossip = true
+                    }
+                }
+                if (!hasTargetPeer) {
+                    db.execSQL("ALTER TABLE $TABLE_NAME ADD COLUMN target_peer_id TEXT")
+                }
+                if (!hasNoReGossip) {
+                    db.execSQL("ALTER TABLE $TABLE_NAME ADD COLUMN no_regossip INTEGER NOT NULL DEFAULT 0")
+                }
+            }
+        }
+    }
+
+    fun isCorrupt(): Boolean = corrupt
+
+    fun currentGeneration(): Long = synchronized(lock) { generation }
+
+    fun openStagingSession(nowSec: Long = clockSec()): BurstStagingSession = synchronized(lock) {
+        val knownIds = HashSet<String>()
+        val authorCounts = HashMap<String, Int>()
+        if (!corrupt && hasExistingDbLocked()) {
+            try {
+                val db = openDbLocked()
+                db.rawQuery(
+                    "SELECT env_id, env_type, is_deletion, author_pubkey FROM $TABLE_NAME WHERE expires_at_sec > ?",
+                    arrayOf(nowSec.toString())
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        knownIds.add(c.getString(0))
+                        val envType = c.getInt(1).toUByte()
+                        val isDeletion = c.getInt(2) != 0
+                        if (envType == LinkEnvelope.ENV_NEARBY_POST_KIND1 && !isDeletion && !c.isNull(3)) {
+                            val author = c.getString(3)
+                            authorCounts[author] = (authorCounts[author] ?: 0) + 1
+                        }
+                    }
+                }
+            } catch (e: SQLiteDatabaseCorruptException) {
+                corrupt = true
+            } catch (_: Exception) {
+            }
+        }
+        BurstStagingSession(
+            generation = generation,
+            maxEnvelopes = maxStagedEnvelopes,
+            maxBytes = maxStagedBytes,
+            maxGiftWrapsPerPeer = maxGiftWrapsPerPeer,
+            maxPostsPerAuthor = maxPostsPerAuthor,
+            maxPqPrekeysPerPeer = maxPqPrekeysPerPeer,
+            maxKaspaPerPeer = maxKaspaPerPeer,
+            knownPersistedIds = knownIds,
+            persistedAuthorPostCounts = authorCounts
+        )
+    }
+
+    fun flushSession(session: BurstStagingSession, nowSec: Long = clockSec()): FlushResult {
+        return synchronized(lock) {
+            val items = session.drainForFlush()
+            if (session.generation != generation) {
+                return@synchronized FlushResult(
+                    flushedIds = emptySet(),
+                    flushedCount = 0,
+                    rejectedCount = items.size,
+                    stale = true
+                )
+            }
+            if (items.isEmpty()) {
+                return@synchronized FlushResult(
+                    flushedIds = emptySet(),
+                    flushedCount = 0,
+                    rejectedCount = 0,
+                    stale = false
+                )
+            }
+            if (corrupt) {
+                return@synchronized FlushResult(
+                    flushedIds = emptySet(),
+                    flushedCount = 0,
+                    rejectedCount = items.size,
+                    stale = false,
+                    failed = true
+                )
+            }
+
+            val flushedIds = LinkedHashSet<String>()
+            var rejected = 0
+            try {
+                val db = openDbLocked()
+                db.beginTransaction()
+                try {
+                    pruneExpiredLocked(db, nowSec)
+                    for (env in items) {
+                        if (insertWithPolicyLocked(db, env, nowSec, isLocal = false) == EnqueueOutcome.INSERTED) {
+                            flushedIds.add(env.envIdHex)
+                        } else {
+                            rejected++
+                        }
+                    }
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                }
+                FlushResult(
+                    flushedIds = flushedIds,
+                    flushedCount = flushedIds.size,
+                    rejectedCount = rejected,
+                    stale = false
+                )
+            } catch (e: SQLiteDatabaseCorruptException) {
+                corrupt = true
+                FlushResult(
+                    flushedIds = emptySet(),
+                    flushedCount = 0,
+                    rejectedCount = items.size,
+                    stale = false,
+                    failed = true
+                )
+            } catch (_: Exception) {
+                FlushResult(
+                    flushedIds = emptySet(),
+                    flushedCount = 0,
+                    rejectedCount = items.size,
+                    stale = false,
+                    failed = true
+                )
+            }
+        }
+    }
+
+    fun enqueueLocalResult(
+        envelope: StoredEnvelope,
+        nowSec: Long = clockSec(),
+        isLocal: Boolean = true
+    ): EnqueueOutcome {
+        val outcome = synchronized(lock) {
+            if (corrupt || envelope.expiresAtSec <= nowSec) return@synchronized EnqueueOutcome.REJECTED
+            try {
+                val db = openDbLocked()
+                db.beginTransaction()
+                val res = try {
+                    pruneExpiredLocked(db, nowSec)
+                    val insertOutcome = insertWithPolicyLocked(db, envelope, nowSec, isLocal = isLocal)
+                    db.setTransactionSuccessful()
+                    insertOutcome
+                } finally {
+                    db.endTransaction()
+                }
+                res
+            } catch (e: SQLiteDatabaseCorruptException) {
+                corrupt = true
+                EnqueueOutcome.REJECTED
+            } catch (_: Exception) {
+                EnqueueOutcome.REJECTED
+            }
+        }
+        if (isLocal && (
+                outcome == EnqueueOutcome.INSERTED ||
+                    (outcome == EnqueueOutcome.ALREADY_PRESENT && envelope.priority != EnvelopePriority.TIER_2)
+                )
+        ) {
+            onHighPriorityEnqueued?.invoke()
+        }
+        return outcome
+    }
+
+    fun enqueueLocal(envelope: StoredEnvelope, nowSec: Long = clockSec()): Boolean =
+        enqueueLocalResult(envelope, nowSec) == EnqueueOutcome.INSERTED
+
+    fun listOfferedIds(
+        limit: Int = LinkFrameCodec.MAX_ID_COUNT,
+        nowSec: Long = clockSec(),
+        remotePeerId: String? = null
+    ): List<ByteArray> = synchronized(lock) {
+        if (corrupt || limit <= 0 || !hasExistingDbLocked()) return emptyList()
+        val capped = minOf(limit, LinkFrameCodec.MAX_ID_COUNT)
+        val normPeer = remotePeerId?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        try {
+            val db = openDbLocked()
+            val query = if (normPeer != null) {
+                "SELECT env_id FROM $TABLE_NAME WHERE expires_at_sec > ? AND no_regossip = 0 " +
+                    "AND (target_peer_id IS NULL OR target_peer_id = ?) " +
+                    "ORDER BY priority ASC, received_seq DESC LIMIT ?"
+            } else {
+                "SELECT env_id FROM $TABLE_NAME WHERE expires_at_sec > ? AND no_regossip = 0 " +
+                    "AND target_peer_id IS NULL " +
+                    "ORDER BY priority ASC, received_seq DESC LIMIT ?"
+            }
+            val args = if (normPeer != null) {
+                arrayOf(nowSec.toString(), normPeer, capped.toString())
+            } else {
+                arrayOf(nowSec.toString(), capped.toString())
+            }
+            db.rawQuery(query, args).use { c ->
+                val out = ArrayList<ByteArray>(c.count)
+                while (c.moveToNext()) {
+                    val bytes = hexToBytes32(c.getString(0)) ?: continue
+                    out.add(bytes)
+                }
+                out
+            }
+        } catch (e: SQLiteDatabaseCorruptException) {
+            corrupt = true
+            emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun getEnvelopeById(envId: ByteArray, nowSec: Long = clockSec()): StoredEnvelope? {
+        if (envId.size != LinkEnvelope.ENV_ID_BYTES) return null
+        return getEnvelopeByIdHex(envId.toHexString(), nowSec)
+    }
+
+    fun getEnvelopeByIdHex(envIdHex: String, nowSec: Long = clockSec()): StoredEnvelope? = synchronized(lock) {
+        if (corrupt || envIdHex.length != LinkEnvelope.ENV_ID_BYTES * 2 || !hasExistingDbLocked()) return null
+        try {
+            val db = openDbLocked()
+            db.rawQuery(
+                "SELECT env_id, env_type, priority, created_at_sec, expires_at_sec, " +
+                    "author_pubkey, is_board, is_deletion, body, target_peer_id, no_regossip " +
+                    "FROM $TABLE_NAME WHERE env_id = ? AND expires_at_sec > ?",
+                arrayOf(envIdHex, nowSec.toString())
+            ).use { c ->
+                if (!c.moveToFirst()) return null
+                val idBytes = hexToBytes32(c.getString(0)) ?: return null
+                val envType = c.getInt(1).toUByte()
+                val priority = EnvelopePriority.fromTier(c.getInt(2)) ?: return null
+                StoredEnvelope(
+                    envType = envType,
+                    envId = idBytes,
+                    priority = priority,
+                    createdAtSec = c.getLong(3),
+                    expiresAtSec = c.getLong(4),
+                    body = c.getBlob(8),
+                    authorPubkeyHex = if (c.isNull(5)) null else c.getString(5),
+                    isBoardPost = c.getInt(6) != 0,
+                    isDeletion = c.getInt(7) != 0,
+                    targetPeerId = if (c.isNull(9)) null else c.getString(9),
+                    noReGossip = c.getInt(10) != 0
+                )
+            }
+        } catch (e: SQLiteDatabaseCorruptException) {
+            corrupt = true
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun getPrekeyEnvelopeForAuthor(authorPubkeyHex: String, nowSec: Long = clockSec()): StoredEnvelope? =
+        synchronized(lock) {
+            val normAuthor = authorPubkeyHex.trim().lowercase()
+            if (corrupt || normAuthor.length != 64 || !hasExistingDbLocked()) return null
+            try {
+                val db = openDbLocked()
+                db.rawQuery(
+                    "SELECT env_id, env_type, priority, created_at_sec, expires_at_sec, " +
+                        "author_pubkey, is_board, is_deletion, body, target_peer_id, no_regossip " +
+                        "FROM $TABLE_NAME WHERE env_type = ? AND author_pubkey = ? AND expires_at_sec > ? " +
+                        "ORDER BY created_at_sec DESC LIMIT 1",
+                    arrayOf(
+                        LinkEnvelope.ENV_PQ_PREKEY_30078.toInt().toString(),
+                        normAuthor,
+                        nowSec.toString()
+                    )
+                ).use { c ->
+                    if (!c.moveToFirst()) return null
+                    val idBytes = hexToBytes32(c.getString(0)) ?: return null
+                    val envType = c.getInt(1).toUByte()
+                    val priority = EnvelopePriority.fromTier(c.getInt(2)) ?: return null
+                    StoredEnvelope(
+                        envType = envType,
+                        envId = idBytes,
+                        priority = priority,
+                        createdAtSec = c.getLong(3),
+                        expiresAtSec = c.getLong(4),
+                        body = c.getBlob(8),
+                        authorPubkeyHex = if (c.isNull(5)) null else c.getString(5),
+                        isBoardPost = c.getInt(6) != 0,
+                        isDeletion = c.getInt(7) != 0,
+                        targetPeerId = if (c.isNull(9)) null else c.getString(9),
+                        noReGossip = c.getInt(10) != 0
+                    )
+                }
+            } catch (e: SQLiteDatabaseCorruptException) {
+                corrupt = true
+                null
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+    fun deleteByIdHex(envIdHex: String): Boolean = synchronized(lock) {
+        if (corrupt || envIdHex.length != LinkEnvelope.ENV_ID_BYTES * 2 || !hasExistingDbLocked()) return false
+        try {
+            openDbLocked().delete(TABLE_NAME, "env_id = ?", arrayOf(envIdHex.lowercase())) > 0
+        } catch (e: SQLiteDatabaseCorruptException) {
+            corrupt = true
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun markNoReGossip(envIdHex: String): Boolean = synchronized(lock) {
+        if (corrupt || envIdHex.length != LinkEnvelope.ENV_ID_BYTES * 2 || !hasExistingDbLocked()) return false
+        try {
+            val cv = ContentValues(1).apply { put("no_regossip", 1) }
+            openDbLocked().update(TABLE_NAME, cv, "env_id = ?", arrayOf(envIdHex.lowercase())) > 0
+        } catch (e: SQLiteDatabaseCorruptException) {
+            corrupt = true
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun containsId(envId: ByteArray, nowSec: Long = clockSec()): Boolean {
+        if (envId.size != LinkEnvelope.ENV_ID_BYTES) return false
+        return synchronized(lock) {
+            if (corrupt || !hasExistingDbLocked()) return@synchronized false
+            try {
+                openDbLocked().rawQuery(
+                    "SELECT 1 FROM $TABLE_NAME WHERE env_id = ? AND expires_at_sec > ? LIMIT 1",
+                    arrayOf(envId.toHexString(), nowSec.toString())
+                ).use { it.moveToFirst() }
+            } catch (e: SQLiteDatabaseCorruptException) {
+                corrupt = true
+                false
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+
+    fun count(nowSec: Long = clockSec()): Int = synchronized(lock) {
+        if (corrupt || !hasExistingDbLocked()) return 0
+        try {
+            openDbLocked().rawQuery(
+                "SELECT COUNT(*) FROM $TABLE_NAME WHERE expires_at_sec > ?",
+                arrayOf(nowSec.toString())
+            ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+        } catch (e: SQLiteDatabaseCorruptException) {
+            corrupt = true
+            0
+        } catch (_: Exception) {
+            0
+        }
+    }
+
+    fun totalBytes(nowSec: Long = clockSec()): Long = synchronized(lock) {
+        if (corrupt || !hasExistingDbLocked()) return 0L
+        try {
+            openDbLocked().rawQuery(
+                "SELECT COALESCE(SUM(body_size), 0) FROM $TABLE_NAME WHERE expires_at_sec > ?",
+                arrayOf(nowSec.toString())
+            ).use { if (it.moveToFirst()) it.getLong(0) else 0L }
+        } catch (e: SQLiteDatabaseCorruptException) {
+            corrupt = true
+            0L
+        } catch (_: Exception) {
+            0L
+        }
+    }
+
+    fun wipe(): Boolean = synchronized(lock) {
+        generation++
+        val dbPath = try {
+            appContext.getDatabasePath(dbName)
+        } catch (_: Exception) {
+            null
+        }
+        try {
+            helper?.close()
+        } catch (_: Exception) {
+        }
+        helper = null
+        corrupt = false
+        try {
+            appContext.deleteDatabase(dbName)
+        } catch (_: Exception) {
+        }
+        if (dbPath == null) return@synchronized true
+        val files = arrayOf(
+            dbPath,
+            File(dbPath.path + "-wal"),
+            File(dbPath.path + "-shm"),
+            File(dbPath.path + "-journal")
+        )
+        var allGone = true
+        for (f in files) {
+            deleteQuietly(f)
+            if (f.exists()) allGone = false
+        }
+        allGone
+    }
+
+    internal fun closeForTests(): Unit = synchronized(lock) {
+        try {
+            helper?.close()
+        } catch (_: Exception) {
+        }
+        helper = null
+        corrupt = false
+    }
+
+    internal fun touchForTests(): Unit = synchronized(lock) {
+        openDbLocked()
+    }
+
+    private fun hasExistingDbLocked(): Boolean {
+        if (helper != null) return true
+        return try {
+            appContext.getDatabasePath(dbName).exists()
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun openDbLocked(): SQLiteDatabase {
+        if (corrupt) {
+            throw SQLiteDatabaseCorruptException("kyrn_envelope_queue database is marked corrupt")
+        }
+        val db = try {
+            (helper ?: QueueDbHelper(appContext).also { helper = it }).writableDatabase
+        } catch (e: SQLiteDatabaseCorruptException) {
+            corrupt = true
+            throw e
+        }
+        if (corrupt) {
+            throw SQLiteDatabaseCorruptException("kyrn_envelope_queue database is marked corrupt")
+        }
+        return db
+    }
+
+    private fun pruneExpiredLocked(db: SQLiteDatabase, nowSec: Long) {
+        db.delete(TABLE_NAME, "expires_at_sec <= ?", arrayOf(nowSec.toString()))
+    }
+
+    private fun insertWithPolicyLocked(
+        db: SQLiteDatabase,
+        env: StoredEnvelope,
+        nowSec: Long,
+        isLocal: Boolean
+    ): EnqueueOutcome {
+        if (env.expiresAtSec <= nowSec) return EnqueueOutcome.REJECTED
+        val idHex = env.envIdHex
+        val exists = db.rawQuery(
+            "SELECT 1 FROM $TABLE_NAME WHERE env_id = ? LIMIT 1",
+            arrayOf(idHex)
+        ).use { it.moveToFirst() }
+        if (exists) {
+            if (isLocal && env.targetPeerId != null) {
+                val normTarget = env.targetPeerId.trim().lowercase().takeIf { it.isNotEmpty() }
+                val update = ContentValues().apply {
+                    if (normTarget != null) put("target_peer_id", normTarget) else putNull("target_peer_id")
+                }
+                db.update(TABLE_NAME, update, "env_id = ? AND is_local = 1", arrayOf(idHex))
+            }
+            return EnqueueOutcome.ALREADY_PRESENT
+        }
+
+        var replacePrekeyAuthor: String? = null
+        if (env.envType == LinkEnvelope.ENV_PQ_PREKEY_30078 && env.authorPubkeyHex != null) {
+            val latestExistingCreatedAt = db.rawQuery(
+                "SELECT MAX(created_at_sec) FROM $TABLE_NAME WHERE env_type = ? AND author_pubkey = ?",
+                arrayOf(LinkEnvelope.ENV_PQ_PREKEY_30078.toInt().toString(), env.authorPubkeyHex)
+            ).use { if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else null }
+            if (latestExistingCreatedAt != null) {
+                if (latestExistingCreatedAt >= env.createdAtSec) {
+                    return EnqueueOutcome.REJECTED
+                }
+                replacePrekeyAuthor = env.authorPubkeyHex
+            }
+        }
+
+        if (env.envType == LinkEnvelope.ENV_NEARBY_POST_KIND1 && !env.isDeletion && env.authorPubkeyHex != null) {
+            val existingCount = db.rawQuery(
+                "SELECT COUNT(*) FROM $TABLE_NAME WHERE env_type = ? AND is_deletion = 0 AND author_pubkey = ?",
+                arrayOf(LinkEnvelope.ENV_NEARBY_POST_KIND1.toInt().toString(), env.authorPubkeyHex)
+            ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+            if (existingCount >= maxPostsPerAuthor) return EnqueueOutcome.REJECTED
+        }
+
+        if (!ensureCapacityLocked(db, env.priority, env.bodySize.toLong(), isLocal)) {
+            return EnqueueOutcome.REJECTED
+        }
+
+        if (replacePrekeyAuthor != null) {
+            db.delete(
+                TABLE_NAME,
+                "env_type = ? AND author_pubkey = ?",
+                arrayOf(LinkEnvelope.ENV_PQ_PREKEY_30078.toInt().toString(), replacePrekeyAuthor)
+            )
+        }
+
+        val seq = nextReceivedSeqLocked(db)
+        val values = ContentValues().apply {
+            put("env_id", idHex)
+            put("env_type", env.envType.toInt())
+            put("priority", env.priority.tier)
+            put("created_at_sec", env.createdAtSec)
+            put("expires_at_sec", env.expiresAtSec)
+            if (env.authorPubkeyHex != null) put("author_pubkey", env.authorPubkeyHex) else putNull("author_pubkey")
+            put("is_board", if (env.isBoardPost) 1 else 0)
+            put("is_deletion", if (env.isDeletion) 1 else 0)
+            put("is_local", if (isLocal) 1 else 0)
+            val normTarget = env.targetPeerId?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            if (normTarget != null) put("target_peer_id", normTarget) else putNull("target_peer_id")
+            put("no_regossip", if (env.noReGossip) 1 else 0)
+            put("body", env.body)
+            put("body_size", env.bodySize)
+            put("received_seq", seq)
+        }
+        return if (db.insertWithOnConflict(TABLE_NAME, null, values, SQLiteDatabase.CONFLICT_IGNORE) != -1L) {
+            EnqueueOutcome.INSERTED
+        } else {
+            EnqueueOutcome.ALREADY_PRESENT
+        }
+    }
+
+    private fun ensureCapacityLocked(
+        db: SQLiteDatabase,
+        incomingPriority: EnvelopePriority,
+        incomingBytes: Long,
+        isLocal: Boolean
+    ): Boolean {
+        if (incomingBytes > maxStoredBytes) return false
+        val currentCount = db.rawQuery("SELECT COUNT(*) FROM $TABLE_NAME", null)
+            .use { if (it.moveToFirst()) it.getInt(0) else 0 }
+        val currentBytes = db.rawQuery("SELECT COALESCE(SUM(body_size), 0) FROM $TABLE_NAME", null)
+            .use { if (it.moveToFirst()) it.getLong(0) else 0L }
+
+        if (currentCount + 1 <= maxStoredEnvelopes && currentBytes + incomingBytes <= maxStoredBytes) {
+            return true
+        }
+
+        val toEvict = ArrayList<String>()
+        var simulatedCount = currentCount
+        var simulatedBytes = currentBytes
+        val whereClause = if (!isLocal && incomingPriority == EnvelopePriority.TIER_0) {
+            "priority >= ? AND NOT (priority = 0 AND is_local = 1)"
+        } else {
+            "priority >= ?"
+        }
+        db.rawQuery(
+            "SELECT env_id, body_size FROM $TABLE_NAME WHERE $whereClause " +
+                "ORDER BY priority DESC, received_seq ASC",
+            arrayOf(incomingPriority.tier.toString())
+        ).use { c ->
+            while (c.moveToNext() &&
+                (simulatedCount + 1 > maxStoredEnvelopes || simulatedBytes + incomingBytes > maxStoredBytes)
+            ) {
+                toEvict.add(c.getString(0))
+                simulatedCount--
+                simulatedBytes -= c.getLong(1)
+            }
+        }
+
+        if (simulatedCount + 1 > maxStoredEnvelopes || simulatedBytes + incomingBytes > maxStoredBytes) {
+            return false
+        }
+
+        for (candidateId in toEvict) {
+            db.delete(TABLE_NAME, "env_id = ?", arrayOf(candidateId))
+        }
+        return true
+    }
+
+    private fun nextReceivedSeqLocked(db: SQLiteDatabase): Long {
+        val current = db.rawQuery(
+            "SELECT value FROM $META_TABLE WHERE key = ?",
+            arrayOf(SEQ_META_KEY)
+        ).use { if (it.moveToFirst()) it.getLong(0) else 0L }
+        val next = current + 1L
+        val cv = ContentValues().apply {
+            put("key", SEQ_META_KEY)
+            put("value", next)
+        }
+        db.insertWithOnConflict(META_TABLE, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        return next
+    }
+
+    private fun deleteQuietly(file: File) {
+        try {
+            if (file.exists()) file.delete()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun hexToBytes32(hex: String): ByteArray? {
+        if (hex.length != LinkEnvelope.ENV_ID_BYTES * 2) return null
+        val out = ByteArray(LinkEnvelope.ENV_ID_BYTES)
+        for (i in out.indices) {
+            val hi = Character.digit(hex[i * 2], 16)
+            val lo = Character.digit(hex[i * 2 + 1], 16)
+            if (hi < 0 || lo < 0) return null
+            out[i] = ((hi shl 4) or lo).toByte()
+        }
+        return out
+    }
+
+    companion object {
+        const val DB_NAME = "kyrn_envelope_queue.db"
+        const val DB_VERSION = 3
+
+        const val MAX_STORED_ENVELOPES = 512
+        const val MAX_STORED_BYTES = 4L * 1024L * 1024L
+        const val MAX_STAGED_ENVELOPES = 64
+        const val MAX_STAGED_BYTES = 1024 * 1024
+        const val MAX_GIFT_WRAPS_PER_PEER = 16
+        const val MAX_POSTS_PER_AUTHOR = 5
+        const val MAX_PQ_PREKEYS_PER_PEER = 8
+        const val MAX_KASPA_PER_PEER = 4
+
+        private const val TABLE_NAME = "envelopes"
+        private const val META_TABLE = "queue_meta"
+        private const val SEQ_META_KEY = "received_seq"
+
+        fun deleteDatabaseFiles(context: Context, dbName: String = DB_NAME): Boolean {
+            val app = context.applicationContext
+            val dbPath = try {
+                app.getDatabasePath(dbName)
+            } catch (_: Exception) {
+                null
+            }
+            try {
+                app.deleteDatabase(dbName)
+            } catch (_: Exception) {
+            }
+            if (dbPath == null) return true
+            val files = arrayOf(
+                dbPath,
+                File(dbPath.path + "-wal"),
+                File(dbPath.path + "-shm"),
+                File(dbPath.path + "-journal")
+            )
+            var allGone = true
+            for (f in files) {
+                try { if (f.exists()) f.delete() } catch (_: Exception) { }
+                if (f.exists()) allGone = false
+            }
+            return allGone
+        }
+    }
+}

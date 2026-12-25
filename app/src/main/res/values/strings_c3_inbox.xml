@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="c3_recipient_title">New message</string>
+    <string name="c3_recipient_placeholder">Name or npub</string>
+    <string name="c3_recipient_recent">Recent</string>
+    <string name="c3_recipient_typed_name">Message this key</string>
+    <string name="c3_recipient_empty">Follow people to message them here, or paste an npub.</string>
+</resources>

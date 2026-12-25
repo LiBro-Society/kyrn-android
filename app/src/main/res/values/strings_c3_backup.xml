@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="c3_password_show">Show</string>
+    <string name="c3_password_hide">Hide</string>
+    <string name="c3_password_show_desc">Show password</string>
+    <string name="c3_password_hide_desc">Hide password</string>
+    <string name="c3_backup_pw_placeholder">At least 10 characters</string>
+    <string name="c3_backup_pw2_placeholder">Type it again</string>
+    <string name="c3_backup_saving">Saving backup…</string>
+</resources>

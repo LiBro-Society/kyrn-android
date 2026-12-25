@@ -38,6 +38,7 @@ gh release download "$TAG" \
   --repo "$REPOSITORY" \
   --dir "$DOWNLOAD_DIR" \
   --pattern 'KYRN_BUILDINFO.json' \
+  --pattern 'KYRN_SBOM.cdx.json' \
   --pattern 'KYRN_SHA256SUMS' \
   --pattern 'KYRN_SHA256SUMS.unsigned' \
   --pattern 'kyrn-android-*.apk' \
@@ -45,12 +46,12 @@ gh release download "$TAG" \
 
 attested_artifacts=(
   KYRN_BUILDINFO.json
+  KYRN_SBOM.cdx.json
   KYRN_SHA256SUMS.unsigned
   kyrn-android-arm64-unsigned.apk
   kyrn-android-armv7-unsigned.apk
   kyrn-android-release-unsigned.aab
   kyrn-android-universal-unsigned.apk
-  kyrn-android-x86-unsigned.apk
   kyrn-android-x86_64-unsigned.apk
 )
 for artifact in "${attested_artifacts[@]}"; do
@@ -69,6 +70,7 @@ echo "GitHub provenance attestations for the canonical unsigned build verified."
 echo "GitHub release checksums verified."
 
 mv "$DOWNLOAD_DIR/KYRN_BUILDINFO.json" "$DOWNLOAD_DIR/BUILDINFO.json"
+mv "$DOWNLOAD_DIR/KYRN_SBOM.cdx.json" "$DOWNLOAD_DIR/SBOM.cdx.json"
 mv "$DOWNLOAD_DIR/KYRN_SHA256SUMS" "$DOWNLOAD_DIR/SHA256SUMS"
 mv "$DOWNLOAD_DIR/KYRN_SHA256SUMS.unsigned" "$DOWNLOAD_DIR/SHA256SUMS.unsigned"
 

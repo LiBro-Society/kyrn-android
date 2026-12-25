@@ -21,6 +21,7 @@ fi
 
 required=(
   BUILDINFO.json
+  SBOM.cdx.json
   SHA256SUMS
   SHA256SUMS.unsigned
   kyrn-android-arm64-unsigned.apk
@@ -30,7 +31,6 @@ required=(
   kyrn-android-release-unsigned.aab
   kyrn-android-universal-unsigned.apk
   kyrn-android-universal.apk
-  kyrn-android-x86-unsigned.apk
   kyrn-android-x86_64-unsigned.apk
   kyrn-android-x86_64.apk
 )
@@ -48,12 +48,11 @@ for artifact_path in "$RELEASE_DIR"/*; do
   fi
   artifact="$(basename "$artifact_path")"
   case "$artifact" in
-    BUILDINFO.json|SHA256SUMS|SHA256SUMS.unsigned|\
+    BUILDINFO.json|SBOM.cdx.json|SHA256SUMS|SHA256SUMS.unsigned|\
     kyrn-android-arm64-unsigned.apk|kyrn-android-arm64.apk|\
     kyrn-android-armv7-unsigned.apk|\
     kyrn-android-play-upload.aab|kyrn-android-release-unsigned.aab|\
     kyrn-android-universal-unsigned.apk|kyrn-android-universal.apk|\
-    kyrn-android-x86-unsigned.apk|\
     kyrn-android-x86_64-unsigned.apk|kyrn-android-x86_64.apk)
       ;;
     *)
@@ -63,7 +62,7 @@ for artifact_path in "$RELEASE_DIR"/*; do
   esac
 done
 
-for destination in KYRN_BUILDINFO.json KYRN_SHA256SUMS KYRN_SHA256SUMS.unsigned; do
+for destination in KYRN_BUILDINFO.json KYRN_SBOM.cdx.json KYRN_SHA256SUMS KYRN_SHA256SUMS.unsigned; do
   if [ -e "$RELEASE_DIR/$destination" ]; then
     echo "error: public release manifest already exists: $destination" >&2
     exit 1
@@ -76,10 +75,12 @@ done
 )
 
 mv "$RELEASE_DIR/BUILDINFO.json" "$RELEASE_DIR/KYRN_BUILDINFO.json"
+mv "$RELEASE_DIR/SBOM.cdx.json" "$RELEASE_DIR/KYRN_SBOM.cdx.json"
 mv "$RELEASE_DIR/SHA256SUMS.unsigned" "$RELEASE_DIR/KYRN_SHA256SUMS.unsigned"
 sed \
   -e 's/^\([0-9a-f]\{64\}\) \*/\1  /' \
   -e 's/  BUILDINFO.json$/  KYRN_BUILDINFO.json/' \
+  -e 's/  SBOM.cdx.json$/  KYRN_SBOM.cdx.json/' \
   -e 's/  SHA256SUMS.unsigned$/  KYRN_SHA256SUMS.unsigned/' \
   "$RELEASE_DIR/SHA256SUMS" > "$RELEASE_DIR/KYRN_SHA256SUMS"
 rm "$RELEASE_DIR/SHA256SUMS"

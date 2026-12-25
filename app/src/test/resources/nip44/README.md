@@ -1,0 +1,1 @@
+`nip44.vectors.json`: deterministic NIP-44 v2 known-answer test vectors generated independently using `nostr-tools@2.26.1` (Unlicense / public domain) for cross-client interoperability verification. Its SHA-256 (`32ab28a6f2d9fff5aeb314add7ad54b06dfa8e0e0ccc9de7a620dc5178e8fd18`) is pinned and verified by `Nip44V2VectorsTest`.

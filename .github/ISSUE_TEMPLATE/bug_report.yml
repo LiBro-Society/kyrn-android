@@ -1,0 +1,40 @@
+name: Bug Report
+description: Report a bug in Kyrn
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for helping improve Kyrn by reporting a bug.
+        For security vulnerabilities, please follow [SECURITY.md](https://github.com/LiBro-Society/kyrn-android/blob/main/SECURITY.md) instead of opening a public issue.
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist
+      options:
+        - label: "I reproduced this on the [latest release](https://github.com/LiBro-Society/kyrn-android/releases/latest)."
+          required: true
+        - label: "I checked existing [open](https://github.com/LiBro-Society/kyrn-android/issues) and [closed](https://github.com/LiBro-Society/kyrn-android/issues?q=is%3Aissue+is%3Aclosed) issues."
+          required: true
+  - type: input
+    id: version
+    attributes:
+      label: Kyrn version
+      description: "Which Kyrn version did you see this on?"
+      placeholder: "e.g. 1.2.0"
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Android version and device
+      placeholder: "e.g. Android 15, Pixel 8"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Clear steps to reproduce the issue. Never include private keys, nsec, or recovery phrases.
+    validations:
+      required: true

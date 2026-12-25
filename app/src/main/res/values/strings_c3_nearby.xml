@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="c3_nearby_radio_title">Bluetooth is needed for Nearby</string>
+    <string name="c3_nearby_radio_body_off">Bluetooth is off, so this phone can\'t find people nearby.</string>
+    <string name="c3_nearby_radio_body_permission">Allow Bluetooth so this phone can find people nearby.</string>
+    <string name="c3_nearby_radio_body_unsupported">This phone has no Bluetooth, so Nearby can\'t find anyone.</string>
+    <string name="c3_nearby_radio_turn_on">Turn on Bluetooth</string>
+    <string name="c3_nearby_radio_allow">Allow Bluetooth</string>
+</resources>

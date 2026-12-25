@@ -51,15 +51,15 @@ release-gate-results/
 # Other
 *.log
 .cxx/
-# Gradle/Android build directories (but not tools/arti-build/)
+# Gradle/Android build directories (but not tools/kyrn-arti/)
 **/build/
-!tools/arti-build/
+!tools/kyrn-arti/
 out/
 gen/
 *~
 *.swp
 *.lock
-!tools/arti-build/Cargo.lock
+!tools/kyrn-arti/Cargo.lock
 .goosehints
 
 # Google services
@@ -69,9 +69,8 @@ google-services.json
 *.jks
 *.keystore
 
-# Arti build artifacts (cloned repo and Rust build cache)
-tools/arti-build/.arti-source/
-tools/arti-build/target/
+# Arti build artifacts (Rust build cache)
+tools/kyrn-arti/target/
 .reproducible-build/
 
 # JVM heap dumps (a Gradle daemon OOM drops these in the repo root)

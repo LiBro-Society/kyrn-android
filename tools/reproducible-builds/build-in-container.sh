@@ -72,3 +72,23 @@ docker run \
   --volume "$OUTPUT_DIR:/output" \
   "$IMAGE_NAME" \
   /output
+
+if [ ! -f "$OUTPUT_DIR/SBOM.cdx.json" ]; then
+  app_version="$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)".*/\1/p' "$staging_root/app/build.gradle.kts" | head -1)"
+  app_version="${app_version:-1.2.0}"
+  python3 "$SCRIPT_DIR/generate-sbom.py" \
+    --project-root "$staging_root" \
+    --output "$OUTPUT_DIR/SBOM.cdx.json" \
+    --version "$app_version" \
+    --source-commit "$source_commit" \
+    --source-date-epoch "$source_date_epoch"
+  (
+    cd "$OUTPUT_DIR"
+    {
+      sha256sum BUILDINFO.json
+      sha256sum SBOM.cdx.json
+      sha256sum kyrn-android-*-unsigned.apk
+      sha256sum kyrn-android-release-unsigned.aab
+    } | sort -k2 > SHA256SUMS.unsigned
+  )
+fi

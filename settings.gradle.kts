@@ -15,4 +15,3 @@ dependencyResolutionManagement {
 
 rootProject.name = "kyrn-android"
 include(":app")
-// Embedded Arti Tor native libraries are built via tools/arti-build into app/src/main/jniLibs/

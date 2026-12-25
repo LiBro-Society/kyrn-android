@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Post card -->
     <string name="l1_open_profile_of">Open profile of %1$s</string>
     <string name="l1_handle_time">%1$s · %2$s</string>
     <string name="l1_time_dot">· %1$s</string>
@@ -9,11 +8,24 @@
     <string name="l1_play_video">Play video</string>
     <string name="l1_video_length">%1$s · tap to play</string>
     <string name="l1_tap_to_play">Tap to play</string>
+    <string name="l1_video_pause">Pause video</string>
+    <string name="l1_video_mute">Mute</string>
+    <string name="l1_video_unmute">Turn sound on</string>
+    <string name="l1_video_seek">Video position</string>
+    <string name="l1_video_time">%1$s / %2$s</string>
     <string name="l1_action_reply">Reply</string>
     <string name="l1_action_repost">Repost</string>
     <string name="l1_action_like">Like</string>
     <string name="l1_action_tip">Tip in $KAS</string>
     <string name="l1_action_share">Share</string>
+    <string name="l1_post_more">More options</string>
+    <string name="l1_show_less_author">Show less from this author</string>
+    <string name="l1_show_less_topic">Show less #%1$s</string>
+    <string name="l1_follow_topic_private">Follow #%1$s privately</string>
+    <string name="l1_unfollow_topic_private">Unfollow #%1$s</string>
+    <string name="l1_toast_show_less">Got it — we’ll show less like this</string>
+    <string name="l1_toast_topic_followed">Following #%1$s privately on this phone</string>
+    <string name="l1_toast_topic_unfollowed">Unfollowed #%1$s</string>
     <string name="l1_status_nearby">Sent offline</string>
     <string name="l1_status_waiting">Queued offline</string>
     <string name="l1_status_photo">Waiting to upload photo</string>
@@ -21,7 +33,6 @@
     <string name="l1_tip_note_queued">Your %1$s $KAS tip is signed and sends when you’re online</string>
     <string name="l1_tip_note_handed">Your %1$s $KAS tip is on its way</string>
 
-    <!-- Home -->
     <string name="l1_open_menu">Open menu</string>
     <string name="l1_offline_nearby">Offline · via nearby</string>
     <string name="l1_offline">Offline</string>
@@ -30,7 +41,6 @@
     <string name="l1_new_posts">New posts</string>
     <string name="l1_feed_empty">Nothing here yet. Follow people to see what they post.</string>
 
-    <!-- Thread -->
     <string name="l1_thread_title">Post</string>
     <string name="l1_amount_kas">%1$s $KAS</string>
     <string name="l1_stat_reposts">Reposts</string>
@@ -39,7 +49,6 @@
     <string name="l1_reply_placeholder">Post your reply</string>
     <string name="l1_reply_button">Reply</string>
 
-    <!-- Compose -->
     <string name="l1_cancel">Cancel</string>
     <string name="l1_post_button">Post</string>
     <string name="l1_note_nearby_phone">No internet. Your post goes out through a phone nearby that has it.</string>
@@ -49,12 +58,13 @@
     <string name="l1_remove_photo">Remove photo</string>
     <string name="l1_everyone_can_reply">Everyone can reply</string>
 
-    <!-- Profiles -->
     <plurals name="l1_posts_count">
         <item quantity="one">%1$d post</item>
         <item quantity="other">%1$d posts</item>
     </plurals>
     <string name="l1_nearby_now">Nearby now</string>
+    <string name="l1_source_bluesky">Bluesky</string>
+    <string name="l1_source_mastodon">Mastodon</string>
     <string name="l1_following">Following</string>
     <string name="l1_followers">Followers</string>
     <string name="l1_follow">Follow</string>
@@ -75,5 +85,9 @@
     <string name="l1_change_photo">Change photo</string>
     <string name="l1_field_name">Name</string>
     <string name="l1_field_about">About</string>
+    <string name="l1_field_nip05">Verification (NIP-05)</string>
+    <string name="l1_field_nip05_placeholder">name@domain.com</string>
+    <string name="l1_nip05_invalid">Use a valid address like name@domain.com</string>
+    <string name="l1_nip05_verified">Verified</string>
     <string name="l1_use_wallet_address">Use my in-app wallet address</string>
 </resources>
