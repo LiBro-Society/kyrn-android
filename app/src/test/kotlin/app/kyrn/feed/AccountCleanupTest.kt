@@ -565,6 +565,7 @@ class AccountCleanupTest {
     @Test
     fun `uninitialized private_conversations db file is deleted on remove and NotificationManager reset clears pending notifications`() = runBlocking {
         assertTrue(FeedAccount.createNew(app))
+        ChatStateHub.setChatStoreForTest(null)
 
         val rawDbFile = app.getDatabasePath(ChatStore.DB_NAME)
         rawDbFile.parentFile?.mkdirs()

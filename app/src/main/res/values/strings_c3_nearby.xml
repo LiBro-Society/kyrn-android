@@ -1,9 +1,30 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="c3_nearby_radio_title">Bluetooth is needed for Nearby</string>
-    <string name="c3_nearby_radio_body_off">Bluetooth is off, so this phone can\'t find people nearby.</string>
+    <string name="c3_nearby_radio_title_off">Bluetooth is off</string>
+    <string name="c3_nearby_radio_title_turning_on">Starting Nearby…</string>
+    <string name="c3_nearby_radio_title_location">Location is off</string>
+    <string name="c3_nearby_radio_title_stopped">Nearby is paused</string>
+    <string name="c3_nearby_radio_title_unsupported">Bluetooth isn\'t available</string>
+    <string name="c3_nearby_radio_body_off">Turn on Bluetooth to find and sync with people nearby.</string>
+    <string name="c3_nearby_radio_body_turning_on">Waiting for Bluetooth to finish turning on.</string>
+    <string name="c3_nearby_radio_body_location">Older Android versions need Location on to scan for nearby phones. Your location is never tracked.</string>
+    <string name="c3_nearby_radio_body_stopped">You turned Nearby off. Turn it back on to connect without internet.</string>
     <string name="c3_nearby_radio_body_permission">Allow Bluetooth so this phone can find people nearby.</string>
     <string name="c3_nearby_radio_body_unsupported">This phone has no Bluetooth, so Nearby can\'t find anyone.</string>
     <string name="c3_nearby_radio_turn_on">Turn on Bluetooth</string>
+    <string name="c3_nearby_radio_open_location">Open Location settings</string>
+    <string name="c3_nearby_radio_resume">Turn on Nearby</string>
     <string name="c3_nearby_radio_allow">Allow Bluetooth</string>
+    <string name="c3_offline_bt_off_strip">No internet · Bluetooth is off</string>
+    <string name="c3_offline_nearby_off_strip">No internet · Nearby is paused</string>
+    <string name="c3_offline_location_off_strip">No internet · Location off</string>
+    <string name="c3_offline_permission_strip">No internet · Allow Bluetooth</string>
+    <string name="c3_offline_turn_on_action">Turn on</string>
+    <string name="c3_offline_open_settings_action">Settings</string>
+    <string name="c3_offline_allow_action">Allow</string>
+    <string name="c3_nearby_battery_title">Keep Nearby active in background</string>
+    <string name="c3_nearby_battery_body">Set Battery to Unrestricted in App settings so Android doesn\'t pause Bluetooth sync.</string>
+    <string name="c3_nearby_battery_open_settings">Battery settings</string>
+    <string name="c3_nearby_battery_dismiss">Dismiss</string>
 </resources>

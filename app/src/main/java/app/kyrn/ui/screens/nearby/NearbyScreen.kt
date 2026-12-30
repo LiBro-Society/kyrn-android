@@ -35,12 +35,14 @@ import app.kyrn.shell.AppTheme
 import app.kyrn.shell.NearbyRadioState
 import app.kyrn.shell.ShellThemeFor
 import app.kyrn.ui.kit.AppIcon
+import app.kyrn.ui.kit.AppTextButton
 import app.kyrn.ui.kit.Avatar
 import app.kyrn.ui.kit.PrimaryButton
+import app.kyrn.ui.kit.SecondaryButton
 import app.kyrn.ui.kit.icons.AppIcons
 import app.kyrn.ui.screens.common.RemoteImage
 
-enum class NearbyStatus { ONLINE, ONLINE_HELPING, OFFLINE_WITH_GATEWAY, OFFLINE_ALONE }
+enum class NearbyStatus { ONLINE, ONLINE_HELPING, OFFLINE_WITH_GATEWAY, OFFLINE_PEERS_NEARBY, OFFLINE_ALONE }
 
 data class NearbyPerson(
     val pubkey: String,
@@ -57,13 +59,16 @@ data class NearbyUiState(
     val peopleCount: Int = 0,
     val people: List<NearbyPerson> = emptyList(),
     val helpNearby: Boolean = false,
-    val radio: NearbyRadioState = NearbyRadioState.READY
+    val radio: NearbyRadioState = NearbyRadioState.READY,
+    val showBatteryHint: Boolean = false
 )
 
 data class NearbyActions(
     val onOpenPerson: (String) -> Unit = {},
     val onHelpNearbyChange: (Boolean) -> Unit = {},
-    val onFixRadio: () -> Unit = {}
+    val onFixRadio: () -> Unit = {},
+    val onOpenBatterySettings: () -> Unit = {},
+    val onDismissBatteryHint: () -> Unit = {}
 )
 
 @Composable
@@ -98,7 +103,12 @@ fun NearbyScreen(
             } else {
                 item(key = "status", contentType = "status") { StatusCard(state) }
             }
-            item(key = "people", contentType = "people") { PeopleNearby(state, on) }
+            if (state.radio == NearbyRadioState.READY || state.people.isNotEmpty()) {
+                item(key = "people", contentType = "people") { PeopleNearby(state, on) }
+            }
+            if (state.radio == NearbyRadioState.READY && state.showBatteryHint) {
+                item(key = "battery_hint", contentType = "battery_hint") { BatteryHintCard(on) }
+            }
             item(key = "end", contentType = "spacer") { Spacer(Modifier.height(24.dp)) }
         }
     }
@@ -135,13 +145,26 @@ private fun StatusCard(state: NearbyUiState) {
 @Composable
 private fun RadioCard(state: NearbyUiState, on: NearbyActions) {
     val c = AppTheme.colors
+    val title = when (state.radio) {
+        NearbyRadioState.BLUETOOTH_OFF -> stringResource(R.string.c3_nearby_radio_title_off)
+        NearbyRadioState.TURNING_ON -> stringResource(R.string.c3_nearby_radio_title_turning_on)
+        NearbyRadioState.LOCATION_OFF -> stringResource(R.string.c3_nearby_radio_title_location)
+        NearbyRadioState.STOPPED_BY_USER -> stringResource(R.string.c3_nearby_radio_title_stopped)
+        NearbyRadioState.NOT_SUPPORTED -> stringResource(R.string.c3_nearby_radio_title_unsupported)
+        else -> stringResource(R.string.c3_nearby_radio_title)
+    }
     val body = when (state.radio) {
         NearbyRadioState.BLUETOOTH_OFF -> stringResource(R.string.c3_nearby_radio_body_off)
+        NearbyRadioState.TURNING_ON -> stringResource(R.string.c3_nearby_radio_body_turning_on)
+        NearbyRadioState.LOCATION_OFF -> stringResource(R.string.c3_nearby_radio_body_location)
+        NearbyRadioState.STOPPED_BY_USER -> stringResource(R.string.c3_nearby_radio_body_stopped)
         NearbyRadioState.NEEDS_PERMISSION -> stringResource(R.string.c3_nearby_radio_body_permission)
         else -> stringResource(R.string.c3_nearby_radio_body_unsupported)
     }
     val fix = when (state.radio) {
         NearbyRadioState.BLUETOOTH_OFF -> stringResource(R.string.c3_nearby_radio_turn_on)
+        NearbyRadioState.LOCATION_OFF -> stringResource(R.string.c3_nearby_radio_open_location)
+        NearbyRadioState.STOPPED_BY_USER -> stringResource(R.string.c3_nearby_radio_resume)
         NearbyRadioState.NEEDS_PERMISSION -> stringResource(R.string.c3_nearby_radio_allow)
         else -> null
     }
@@ -161,7 +184,7 @@ private fun RadioCard(state: NearbyUiState, on: NearbyActions) {
             AppIcon(AppIcons.Nearby, tint = c.accent, size = 22.dp)
         }
         Column(Modifier.weight(1f)) {
-            Text(stringResource(R.string.c3_nearby_radio_title), style = AppTheme.type.bodySemi, color = c.text)
+            Text(title, style = AppTheme.type.bodySemi, color = c.text)
             Text(body, style = AppTheme.type.caption, color = c.muted, modifier = Modifier.padding(top = 2.dp))
             if (fix != null) {
                 PrimaryButton(
@@ -182,6 +205,8 @@ private fun statusTexts(state: NearbyUiState): Pair<String, String?> {
         NearbyStatus.ONLINE_HELPING -> stringResource(R.string.l2_hub_online_title) to null
         NearbyStatus.OFFLINE_WITH_GATEWAY -> stringResource(R.string.l2_hub_offline_title) to
             stringResource(R.string.l2_hub_gateway_text)
+        NearbyStatus.OFFLINE_PEERS_NEARBY -> stringResource(R.string.l2_hub_offline_title) to
+            stringResource(R.string.l2_hub_peers_text)
         NearbyStatus.OFFLINE_ALONE -> stringResource(R.string.l2_hub_offline_title) to
             stringResource(R.string.l2_hub_alone_text)
     }
@@ -272,6 +297,47 @@ private fun PeopleNearby(state: NearbyUiState, on: NearbyActions) {
 }
 
 private fun pictureFor(url: String): @Composable () -> Unit = { RemoteImage(url, null, Modifier.fillMaxSize()) }
+
+@Composable
+private fun BatteryHintCard(on: NearbyActions) {
+    val c = AppTheme.colors
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 6.dp)
+            .background(c.surface, RoundedCornerShape(18.dp))
+            .border(1.dp, c.line, RoundedCornerShape(18.dp))
+            .padding(14.dp)
+    ) {
+        Text(
+            stringResource(R.string.c3_nearby_battery_title),
+            style = AppTheme.type.bodySemi,
+            color = c.text
+        )
+        Text(
+            stringResource(R.string.c3_nearby_battery_body),
+            style = AppTheme.type.caption,
+            color = c.muted,
+            modifier = Modifier.padding(top = 2.dp)
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SecondaryButton(
+                text = stringResource(R.string.c3_nearby_battery_open_settings),
+                onClick = on.onOpenBatterySettings,
+                modifier = Modifier.weight(1f)
+            )
+            AppTextButton(
+                text = stringResource(R.string.c3_nearby_battery_dismiss),
+                onClick = on.onDismissBatteryHint,
+                color = c.muted
+            )
+        }
+    }
+}
 
 private val people = listOf(
     NearbyPerson("a".repeat(64), "Ana Lee", "Ana", verified = true),

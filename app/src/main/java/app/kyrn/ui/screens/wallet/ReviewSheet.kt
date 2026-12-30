@@ -2,6 +2,7 @@ package app.kyrn.ui.screens.wallet
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
@@ -31,7 +33,16 @@ import app.kyrn.shell.ShellThemeFor
 import app.kyrn.ui.kit.KaspaInlineText
 import app.kyrn.ui.kit.PrimaryButton
 
-enum class OfflineNote { NONE, SIGNED_ONLINE, HANDED_NEARBY, BLUETOOTH_OFF }
+enum class OfflineNote {
+    NONE,
+    SIGNED_ONLINE,
+    HANDED_NEARBY,
+    BLUETOOTH_OFF,
+    LOCATION_OFF,
+    NEEDS_PERMISSION,
+    NEARBY_OFF,
+    NOT_SUPPORTED
+}
 
 data class ReviewUiState(
     val amount: String,
@@ -45,7 +56,10 @@ data class ReviewUiState(
     val sending: Boolean = false
 )
 
-data class ReviewActions(val onConfirm: () -> Unit = {})
+data class ReviewActions(
+    val onConfirm: () -> Unit = {},
+    val onFixRadio: () -> Unit = {}
+)
 
 @Composable
 fun ReviewSheet(state: ReviewUiState, on: ReviewActions, modifier: Modifier = Modifier) {
@@ -76,19 +90,57 @@ fun ReviewSheet(state: ReviewUiState, on: ReviewActions, modifier: Modifier = Mo
             ReviewRow(stringResource(R.string.l2_send_fee), state.fee, bold = false, divider = true)
             ReviewRow(stringResource(R.string.l2_review_total), stringResource(R.string.l2_amount_kas, state.total), bold = true, divider = false)
         }
-        val offlineText = if (state.offline == OfflineNote.BLUETOOTH_OFF) {
-            stringResource(R.string.l2_offline_bluetooth_off)
-        } else {
-            null
+        val offlineText = when (state.offline) {
+            OfflineNote.BLUETOOTH_OFF -> stringResource(R.string.l2_offline_bluetooth_off)
+            OfflineNote.LOCATION_OFF -> stringResource(R.string.l2_offline_location_off)
+            OfflineNote.NEEDS_PERMISSION -> stringResource(R.string.l2_offline_needs_permission)
+            OfflineNote.NEARBY_OFF -> stringResource(R.string.l2_offline_nearby_off)
+            OfflineNote.NOT_SUPPORTED -> stringResource(R.string.l2_offline_not_supported)
+            else -> null
+        }
+        val offlineActionRes = when (state.offline) {
+            OfflineNote.BLUETOOTH_OFF, OfflineNote.NEARBY_OFF -> R.string.c3_offline_turn_on_action
+            OfflineNote.LOCATION_OFF -> R.string.c3_offline_open_settings_action
+            OfflineNote.NEEDS_PERMISSION -> R.string.c3_offline_allow_action
+            else -> null
         }
         if (offlineText != null) {
-            KaspaInlineText(
-                offlineText,
-                style = AppTheme.type.caption,
-                color = c.warn,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().padding(top = 10.dp)
-            )
+            val shape = RoundedCornerShape(12.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp)
+                    .heightIn(min = if (offlineActionRes != null) 48.dp else 0.dp)
+                    .clip(shape)
+                    .background(c.surface, shape)
+                    .border(1.dp, c.line, shape)
+                    .then(
+                        if (offlineActionRes != null) {
+                            Modifier.clickable(role = Role.Button, onClick = on.onFixRadio)
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                KaspaInlineText(
+                    offlineText,
+                    style = AppTheme.type.caption,
+                    color = c.warn,
+                    modifier = Modifier.weight(1f)
+                )
+                if (offlineActionRes != null) {
+                    Text(
+                        stringResource(offlineActionRes),
+                        style = AppTheme.type.captionSemi,
+                        color = c.accent,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
         }
         state.foldedChangeNotice?.let { notice ->
             Text(
@@ -134,10 +186,15 @@ fun ReviewSheet(state: ReviewUiState, on: ReviewActions, modifier: Modifier = Mo
                 )
             }
         } else {
+            val sendBlocked = state.offline == OfflineNote.BLUETOOTH_OFF ||
+                state.offline == OfflineNote.LOCATION_OFF ||
+                state.offline == OfflineNote.NEEDS_PERMISSION ||
+                state.offline == OfflineNote.NEARBY_OFF ||
+                state.offline == OfflineNote.NOT_SUPPORTED
             PrimaryButton(
                 text = stringResource(R.string.l2_review_send, state.amount),
                 onClick = on.onConfirm,
-                enabled = state.offline != OfflineNote.BLUETOOTH_OFF,
+                enabled = !sendBlocked,
                 modifier = Modifier.fillMaxWidth().padding(top = 16.dp)
             )
         }

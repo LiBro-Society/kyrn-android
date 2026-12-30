@@ -172,15 +172,65 @@ class StarterPacksAutoSeedTest {
     }
 
     @Test
-    fun mergeIsCappedAtMaxPackAccounts() {
+    fun mergeIsCappedAtMaxPackAccountsWithOfficialFirstThenLocalThenGlobal() {
+        val globalKeys = (0 until 25).map { key(it) }
+        val localKeys = (25 until 50).map { key(it) }
         val merged = StarterPacks.mergePackLists(
-            listOf("starter-global", "starter-eu"),
+            listOf("starter-eu", "starter-global"),
             mapOf(
-                "starter-global" to (0 until 25).map { key(it) },
-                "starter-eu" to (25 until 50).map { key(it) }
+                "starter-global" to globalKeys,
+                "starter-eu" to localKeys
             )
         )
-        assertEquals((0 until StarterPacks.MAX_PACK_ACCOUNTS).map { key(it) }, merged)
+        val expected = listOf(key(0)) + localKeys + (1..4).map { key(it) }
+        assertEquals(StarterPacks.MAX_PACK_ACCOUNTS, merged.size)
+        assertEquals(expected, merged)
+    }
+
+    @Test
+    fun mergePrefersCountryOverMacroThenGlobalAndDeduplicates() {
+        val official = key(100)
+        val g1 = key(101)
+        val g2 = key(102)
+        val cc1 = key(201)
+        val cc2 = key(202)
+        val macro1 = key(301)
+
+        val mergedWithCountry = StarterPacks.mergePackLists(
+            listOf("starter-cc-ph", "starter-sea", "starter-global"),
+            mapOf(
+                "starter-cc-ph" to listOf(cc1, official, cc2, "bad-key"),
+                "starter-sea" to listOf(macro1),
+                "starter-global" to listOf(official, g1, g2)
+            )
+        )
+        assertEquals(listOf(official, cc1, cc2, g1, g2), mergedWithCountry)
+
+        val mergedMacroFallback = StarterPacks.mergePackLists(
+            listOf("starter-cc-ph", "starter-sea", "starter-global"),
+            mapOf(
+                "starter-cc-ph" to emptyList(),
+                "starter-sea" to listOf(macro1),
+                "starter-global" to listOf(official, g1)
+            )
+        )
+        assertEquals(listOf(official, macro1, g1), mergedMacroFallback)
+
+        val mergedWithoutGlobal = StarterPacks.mergePackLists(
+            listOf("starter-cc-ph", "starter-sea", "starter-global"),
+            mapOf("starter-cc-ph" to (0 until 35).map { key(it) })
+        )
+        assertEquals((0 until StarterPacks.MAX_PACK_ACCOUNTS).map { key(it) }, mergedWithoutGlobal)
+    }
+
+    @Test
+    fun cacheKeyInvalidatesAcrossCountriesInSameMacroRegion() {
+        val sg = StarterPacks.resolveLocation("en", "SG", "Asia/Singapore")
+        val ph = StarterPacks.resolveLocation("en", "PH", "Asia/Manila")
+        assertEquals(StarterPacks.Region.SEA, sg.macroRegion)
+        assertEquals(StarterPacks.Region.SEA, ph.macroRegion)
+        assertTrue(StarterPacks.isCacheStale(sg.cacheKey, nowMs - 1_000L, ph.cacheKey, nowMs))
+        assertEquals(false, StarterPacks.isCacheStale(sg.cacheKey, nowMs - 1_000L, sg.cacheKey, nowMs))
     }
 
     @Test

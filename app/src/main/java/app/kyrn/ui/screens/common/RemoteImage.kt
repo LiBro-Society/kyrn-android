@@ -29,6 +29,8 @@ private val PlaceholderImage: RemoteImageContent = { _, description, modifier, _
 
 val LocalRemoteImage = staticCompositionLocalOf { PlaceholderImage }
 
+val LocalTransparentRemoteImagePlaceholder = staticCompositionLocalOf { false }
+
 @Composable
 fun RemoteImage(
     url: String,

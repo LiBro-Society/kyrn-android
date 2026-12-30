@@ -100,4 +100,57 @@ class NearbyRadioLogicTest {
             NearbyRadioLogic.state(bleRequired = false, permissionsGranted = false, status = RadioStatus.NOT_SUPPORTED)
         )
     }
+
+    @Test
+    fun turning_on_location_off_and_user_stopped_states() {
+        assertEquals(
+            NearbyRadioState.TURNING_ON,
+            NearbyRadioLogic.state(bleRequired = true, permissionsGranted = true, status = RadioStatus.TURNING_ON)
+        )
+        assertEquals(
+            NearbyRadioState.LOCATION_OFF,
+            NearbyRadioLogic.state(
+                bleRequired = true,
+                permissionsGranted = true,
+                status = RadioStatus.ENABLED,
+                locationSatisfied = false
+            )
+        )
+        assertEquals(
+            NearbyRadioState.BLUETOOTH_OFF,
+            NearbyRadioLogic.state(
+                bleRequired = true,
+                permissionsGranted = true,
+                status = RadioStatus.DISABLED,
+                locationSatisfied = false
+            )
+        )
+        assertEquals(
+            NearbyRadioState.STOPPED_BY_USER,
+            NearbyRadioLogic.state(
+                bleRequired = true,
+                permissionsGranted = true,
+                status = RadioStatus.ENABLED,
+                userStopped = true
+            )
+        )
+        assertEquals(
+            NearbyRadioState.STOPPED_BY_USER,
+            NearbyRadioLogic.state(
+                bleRequired = true,
+                permissionsGranted = true,
+                status = RadioStatus.DISABLED,
+                userStopped = true
+            )
+        )
+        assertEquals(
+            NearbyRadioState.NEEDS_PERMISSION,
+            NearbyRadioLogic.state(
+                bleRequired = true,
+                permissionsGranted = false,
+                status = RadioStatus.ENABLED,
+                userStopped = true
+            )
+        )
+    }
 }

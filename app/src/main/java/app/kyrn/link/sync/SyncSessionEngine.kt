@@ -206,7 +206,8 @@ class SyncSessionEngine(
                                 }
                                 when (staging.stage(envelopeToStage, nowSec)) {
                                     StageOutcome.STAGED -> {
-                                        pendingAcceptedDetails[envelopeToStage.envIdHex] = result
+                                        pendingAcceptedDetails[envelopeToStage.envIdHex] =
+                                            result.copy(envelope = envelopeToStage)
                                     }
                                     StageOutcome.DUPLICATE -> Unit
                                     StageOutcome.EXPIRED,

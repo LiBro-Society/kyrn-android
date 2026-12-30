@@ -78,15 +78,36 @@ object WalletHostLogic {
     fun offlineNote(
         online: Boolean,
         nearbyGateway: Boolean,
-        bluetoothOff: Boolean = false
-    ): OfflineNote = when {
-        online -> OfflineNote.NONE
-        nearbyGateway -> OfflineNote.HANDED_NEARBY
-        bluetoothOff -> OfflineNote.BLUETOOTH_OFF
-        else -> OfflineNote.SIGNED_ONLINE
+        bluetoothOff: Boolean = false,
+        nearbyOff: Boolean = false,
+        radioState: NearbyRadioState? = null
+    ): OfflineNote {
+        if (online) return OfflineNote.NONE
+        if (radioState != null) {
+            return when (radioState) {
+                NearbyRadioState.BLUETOOTH_OFF -> OfflineNote.BLUETOOTH_OFF
+                NearbyRadioState.LOCATION_OFF -> OfflineNote.LOCATION_OFF
+                NearbyRadioState.NEEDS_PERMISSION -> OfflineNote.NEEDS_PERMISSION
+                NearbyRadioState.STOPPED_BY_USER -> OfflineNote.NEARBY_OFF
+                NearbyRadioState.NOT_SUPPORTED -> OfflineNote.NOT_SUPPORTED
+                NearbyRadioState.READY, NearbyRadioState.TURNING_ON ->
+                    if (nearbyGateway) OfflineNote.HANDED_NEARBY else OfflineNote.SIGNED_ONLINE
+            }
+        }
+        return when {
+            bluetoothOff -> OfflineNote.BLUETOOTH_OFF
+            nearbyOff -> OfflineNote.NEARBY_OFF
+            nearbyGateway -> OfflineNote.HANDED_NEARBY
+            else -> OfflineNote.SIGNED_ONLINE
+        }
     }
 
-    fun isOfflineBluetoothBlocked(note: OfflineNote): Boolean = note == OfflineNote.BLUETOOTH_OFF
+    fun isOfflineBluetoothBlocked(note: OfflineNote): Boolean =
+        note == OfflineNote.BLUETOOTH_OFF ||
+            note == OfflineNote.LOCATION_OFF ||
+            note == OfflineNote.NEEDS_PERMISSION ||
+            note == OfflineNote.NEARBY_OFF ||
+            note == OfflineNote.NOT_SUPPORTED
 
     fun shouldShowOutageLineOnPaymentCard(
         state: PaymentState,

@@ -21,7 +21,8 @@ class NearbyHostTest {
         assertEquals(NearbyStatus.ONLINE, NearbyLogic.status(online = true, helpEnabled = false, nearbyPhones = 3, nearbyGateway = false))
         assertEquals(NearbyStatus.ONLINE_HELPING, NearbyLogic.status(online = true, helpEnabled = true, nearbyPhones = 2, nearbyGateway = false))
         assertEquals(NearbyStatus.OFFLINE_WITH_GATEWAY, NearbyLogic.status(online = false, helpEnabled = true, nearbyPhones = 2, nearbyGateway = true))
-        assertEquals(NearbyStatus.OFFLINE_ALONE, NearbyLogic.status(online = false, helpEnabled = true, nearbyPhones = 2, nearbyGateway = false))
+        assertEquals(NearbyStatus.OFFLINE_PEERS_NEARBY, NearbyLogic.status(online = false, helpEnabled = true, nearbyPhones = 2, nearbyGateway = false))
+        assertEquals(NearbyStatus.OFFLINE_ALONE, NearbyLogic.status(online = false, helpEnabled = true, nearbyPhones = 0, nearbyGateway = false))
     }
 
     @Test

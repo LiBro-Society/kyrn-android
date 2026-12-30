@@ -219,10 +219,12 @@ object LinkEnvelope {
         authorPubkeyHex: String,
         createdAtSec: Long,
         isBoardPost: Boolean = false,
-        isDeletion: Boolean = false
+        isDeletion: Boolean = false,
+        ttlSec: Long? = null
     ): StoredEnvelope {
         val body = json.toByteArray(Charsets.UTF_8)
-        val ttl = if (isBoardPost || isDeletion) TTL_BOARD_OR_DELETION_SEC else TTL_NEARBY_POST_SEC
+        val ttl = ttlSec?.coerceAtLeast(1L)
+            ?: if (isBoardPost || isDeletion) TTL_BOARD_OR_DELETION_SEC else TTL_NEARBY_POST_SEC
         return StoredEnvelope(
             envType = ENV_NEARBY_POST_KIND1,
             envId = computeEnvelopeId(ENV_NEARBY_POST_KIND1, body),

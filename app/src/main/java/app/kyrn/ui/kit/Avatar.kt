@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -17,6 +18,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.kyrn.shell.InterFamily
+import app.kyrn.ui.screens.common.LocalTransparentRemoteImagePlaceholder
 
 @Composable
 fun Avatar(
@@ -44,6 +46,10 @@ fun Avatar(
             fontSize = (size.value * 0.36f).sp,
             maxLines = 1
         )
-        if (picture != null) picture()
+        if (picture != null) {
+            CompositionLocalProvider(LocalTransparentRemoteImagePlaceholder provides true) {
+                picture()
+            }
+        }
     }
 }

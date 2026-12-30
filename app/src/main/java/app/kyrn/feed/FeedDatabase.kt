@@ -43,6 +43,7 @@ class FeedDatabase private constructor(
         private const val FY_PREF_SHOW_LESS_TOPIC = "show_less_topic"
 
         private const val MAX_CACHED_POSTS = 400
+        private const val MAX_OWN_CACHED_POSTS = 100
         private const val MAX_NEARBY_POSTS = 100
         private const val MAX_NEARBY_PER_AUTHOR = 5
         private const val MAX_NEARBY_REPLIES = 200
@@ -494,6 +495,38 @@ class FeedDatabase private constructor(
     }
 
     private fun pruneNonNearbyPostsLocked(db: SQLiteDatabase) {
+        val ownPub = FeedAccount.state.value.publicKeyHex
+            ?.trim()
+            ?.lowercase()
+            ?.takeIf { it.isNotEmpty() }
+        if (ownPub != null) {
+            db.execSQL(
+                """
+                DELETE FROM $TABLE_POSTS
+                WHERE id NOT IN (
+                    SELECT id FROM $TABLE_POSTS
+                    WHERE id NOT IN (SELECT event_id FROM $TABLE_NEARBY_POSTS)
+                    ORDER BY created_at DESC
+                    LIMIT ?
+                )
+                AND id NOT IN (
+                    SELECT id FROM $TABLE_POSTS
+                    WHERE LOWER(pubkey) = ?
+                    ORDER BY created_at DESC
+                    LIMIT ?
+                )
+                AND id NOT IN (
+                    SELECT event_id FROM $TABLE_NEARBY_POSTS
+                )
+                """.trimIndent(),
+                arrayOf(
+                    MAX_CACHED_POSTS.toString(),
+                    ownPub,
+                    MAX_OWN_CACHED_POSTS.toString()
+                )
+            )
+            return
+        }
         db.execSQL(
             """
             DELETE FROM $TABLE_POSTS
@@ -618,6 +651,37 @@ class FeedDatabase private constructor(
                 }
             }
             return posts
+        }
+    }
+
+    fun getCachedPostsForAuthors(authors: Collection<String>, limit: Int = 100): List<FeedPost> {
+        val keys = authors.map { it.trim().lowercase() }.filter { it.length == 64 }.distinct()
+        if (keys.isEmpty() || limit <= 0) return emptyList()
+        synchronized(lock) {
+            val db = readableDatabase
+            val out = ArrayList<FeedPost>()
+            val cols = POST_COLUMNS.joinToString(", ")
+            for (chunk in keys.chunked(REPOST_ACTOR_CHUNK)) {
+                val marks = chunk.joinToString(",") { "?" }
+                db.rawQuery(
+                    """
+                    SELECT $cols
+                    FROM $TABLE_POSTS
+                    WHERE reply_to_id IS NULL AND LOWER(pubkey) IN ($marks)
+                    ORDER BY created_at DESC, id ASC
+                    LIMIT ?
+                    """.trimIndent(),
+                    chunk.toTypedArray() + arrayOf(limit.toString())
+                ).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        out.add(readPost(cursor))
+                    }
+                }
+            }
+            return out
+                .sortedWith(compareByDescending<FeedPost> { it.createdAt }.thenBy { it.id })
+                .distinctBy { it.id }
+                .take(limit)
         }
     }
 
@@ -1481,7 +1545,11 @@ class FeedDatabase private constructor(
         baseCreatedAt: Int,
         queuedAtMs: Long
     ) {
-        if (event.kind == NostrKind.METADATA || event.kind == NostrKind.CONTACTS || event.kind == NostrKind.RELAY_LIST) {
+        if (event.kind == NostrKind.METADATA ||
+            event.kind == NostrKind.CONTACTS ||
+            event.kind == NostrKind.RELAY_LIST ||
+            event.kind == NostrKind.DM_RELAY_LIST
+        ) {
             db.delete(
                 TABLE_PENDING,
                 "pubkey = ? AND kind = ? AND (created_at < ? OR (created_at = ? AND event_id != ?))",
@@ -1542,9 +1610,10 @@ class FeedDatabase private constructor(
             val db = writableDatabase
             var existingAcceptedRaw: String? = null
             var existingRejectedRaw: String? = null
+            var eventKind: Int = -1
             db.query(
                 TABLE_PENDING,
-                arrayOf("accepted_relays", "rejected_relays"),
+                arrayOf("accepted_relays", "rejected_relays", "kind"),
                 "event_id = ?",
                 arrayOf(eventId),
                 null,
@@ -1554,14 +1623,25 @@ class FeedDatabase private constructor(
                 if (!cursor.moveToFirst()) return 0
                 existingAcceptedRaw = cursor.getString(0)
                 existingRejectedRaw = cursor.getString(1)
+                eventKind = cursor.getInt(2)
             }
 
             val relays = decodeRelaySet(existingAcceptedRaw).toMutableSet()
             val rejected = decodeRelaySet(existingRejectedRaw).toMutableSet()
+            val normalizedUrl = Nip65RelayList.normalizeRelayUrl(relayUrl) ?: relayUrl.trim().lowercase().trimEnd('/')
+            val normalizedFloor = Nip65RelayList.normalizeRelayUrl(app.kyrn.nostr.RelayListConfig.FLOOR_RELAY)
+                ?: app.kyrn.nostr.RelayListConfig.FLOOR_RELAY.lowercase().trimEnd('/')
             if (accepted) {
-                relays.add(relayUrl)
-                rejected.remove(relayUrl)
-                if (relays.size >= MIN_ACCEPTED_RELAYS) {
+                relays.add(normalizedUrl)
+                rejected.remove(normalizedUrl)
+                val quorumCount = if (eventKind == NostrKind.RELAY_LIST || eventKind == NostrKind.DM_RELAY_LIST) {
+                    relays.map { Nip65RelayList.normalizeRelayUrl(it) ?: it.trim().lowercase().trimEnd('/') }
+                        .distinct()
+                        .count { !it.equals(normalizedFloor, ignoreCase = true) }
+                } else {
+                    relays.size
+                }
+                if (quorumCount >= MIN_ACCEPTED_RELAYS) {
                     db.delete(TABLE_PENDING, "event_id = ?", arrayOf(eventId))
                 } else {
                     val values = ContentValues().apply {
@@ -1573,7 +1653,7 @@ class FeedDatabase private constructor(
                 }
             } else {
                 if (isPermanentRelayRejection(message)) {
-                    rejected.add(relayUrl)
+                    rejected.add(normalizedUrl)
                 }
                 val values = ContentValues().apply {
                     put("rejected_relays", gson.toJson(rejected.toList()))

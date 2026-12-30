@@ -13,6 +13,26 @@ class ShellHintsTest {
         assertEquals(OfflinePill.HIDDEN, ShellHints.pill(online = true, nearbyGateway = true))
         assertEquals(OfflinePill.VIA_NEARBY, ShellHints.pill(online = false, nearbyGateway = true))
         assertEquals(OfflinePill.OFFLINE, ShellHints.pill(online = false, nearbyGateway = false))
+        assertEquals(
+            OfflinePill.NEARBY_PEERS,
+            ShellHints.pill(online = false, nearbyGateway = false, nearbyPeers = true, radioState = NearbyRadioState.READY)
+        )
+        assertEquals(
+            OfflinePill.BLUETOOTH_OFF,
+            ShellHints.pill(online = false, nearbyGateway = false, nearbyPeers = false, radioState = NearbyRadioState.BLUETOOTH_OFF)
+        )
+        assertEquals(
+            OfflinePill.BLUETOOTH_OFF,
+            ShellHints.pill(online = false, nearbyGateway = true, nearbyPeers = true, radioState = NearbyRadioState.BLUETOOTH_OFF)
+        )
+        assertEquals(
+            OfflinePill.NEARBY_OFF,
+            ShellHints.pill(online = false, nearbyGateway = false, nearbyPeers = false, radioState = NearbyRadioState.STOPPED_BY_USER)
+        )
+        assertEquals(
+            OfflinePill.OFFLINE,
+            ShellHints.pill(online = false, nearbyGateway = false, nearbyPeers = true, radioState = NearbyRadioState.NOT_SUPPORTED)
+        )
     }
 
     @Test

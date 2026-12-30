@@ -48,14 +48,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.kyrn.R
 import app.kyrn.shell.AppTheme
+import app.kyrn.shell.NearbyRadioState
 import app.kyrn.ui.kit.AppIcon
 import app.kyrn.ui.kit.BackButton
 import app.kyrn.ui.kit.IconButton48
 import app.kyrn.ui.kit.icons.AppIcons
+import app.kyrn.ui.screens.common.ComposerVideoPreview
+import app.kyrn.ui.screens.common.MediaStatusBar
+import app.kyrn.ui.screens.common.OfflineRadioStrip
 import app.kyrn.ui.screens.common.RemoteImage
 import app.kyrn.ui.screens.post.AuthorAvatar
 import app.kyrn.ui.screens.post.LinkifiedPostText
 import app.kyrn.ui.screens.post.PostPictures
+import app.kyrn.ui.screens.post.PostVideo
+import app.kyrn.ui.screens.post.VideoUi
 
 data class CircleReplyUi(
     val id: String,
@@ -65,7 +71,8 @@ data class CircleReplyUi(
     val text: String,
     val avatarUrl: String? = null,
     val pictures: List<String> = emptyList(),
-    val picturesHidden: Boolean = false
+    val picturesHidden: Boolean = false,
+    val video: VideoUi? = null
 )
 
 data class CircleThreadUiState(
@@ -76,18 +83,29 @@ data class CircleThreadUiState(
     val replies: List<CircleReplyUi> = emptyList(),
     val replyText: String = "",
     val replyPhotos: List<String> = emptyList(),
-    val sending: Boolean = false
+    val replyHasVideo: Boolean = false,
+    val replyVideoThumb: String? = null,
+    val replyVideoDuration: String? = null,
+    val sendingLabel: String? = null,
+    val sendingProgress: Float? = null,
+    val canCancelSend: Boolean = false,
+    val sending: Boolean = false,
+    val offlineRadioState: NearbyRadioState = NearbyRadioState.READY
 )
 
 data class CircleThreadActions(
     val onBack: () -> Unit = {},
     val onOpenAuthor: (String) -> Unit = {},
     val onLoadPictures: (String) -> Unit = {},
+    val onPlayVideo: (url: String, posterUrl: String?) -> Unit = { _, _ -> },
     val onReplyTextChange: (String) -> Unit = {},
     val onAddPhoto: () -> Unit = {},
     val onRemovePhoto: (String) -> Unit = {},
+    val onRemoveVideo: () -> Unit = {},
+    val onCancelSend: () -> Unit = {},
     val onSendReply: () -> Unit = {},
-    val onDeleteMessage: (String) -> Unit = {}
+    val onDeleteMessage: (String) -> Unit = {},
+    val onFixRadio: () -> Unit = {}
 )
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -227,6 +245,14 @@ fun CircleThreadScreen(
                                 modifier = Modifier.padding(top = 12.dp)
                             )
                         }
+                        parent.video?.let { video ->
+                            PostVideo(
+                                video = video,
+                                onPlay = { video.videoUrl?.let { url -> on.onPlayVideo(url, video.thumbnailUrl) } },
+                                onLongClick = { confirmDeleteMessageId = parent.id },
+                                modifier = Modifier.padding(top = 12.dp)
+                            )
+                        }
                     }
                     HorizontalDivider(thickness = 1.dp, color = c.line)
                 }
@@ -253,6 +279,7 @@ fun CircleThreadScreen(
                             isOwn = reply.pubkey.equals(state.ownPubkey, ignoreCase = true),
                             onOpenAuthor = { on.onOpenAuthor(reply.pubkey) },
                             onLoadPictures = { on.onLoadPictures(reply.id) },
+                            onPlayVideo = { url, poster -> on.onPlayVideo(url, poster) },
                             onDelete = { confirmDeleteMessageId = reply.id }
                         )
                         HorizontalDivider(thickness = 1.dp, color = c.line)
@@ -263,13 +290,28 @@ fun CircleThreadScreen(
             }
 
             HorizontalDivider(thickness = 1.dp, color = c.line)
+            if (state.offlineRadioState.isUnavailableForOffline) {
+                OfflineRadioStrip(
+                    radioState = state.offlineRadioState,
+                    onFix = on.onFixRadio,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
             CircleReplyComposer(
                 text = state.replyText,
                 photos = state.replyPhotos,
+                hasVideo = state.replyHasVideo,
+                videoThumb = state.replyVideoThumb,
+                videoDuration = state.replyVideoDuration,
+                sendingLabel = state.sendingLabel,
+                sendingProgress = state.sendingProgress,
+                canCancelSend = state.canCancelSend,
                 sending = state.sending,
                 onTextChange = on.onReplyTextChange,
                 onAddPhoto = on.onAddPhoto,
                 onRemovePhoto = on.onRemovePhoto,
+                onRemoveVideo = on.onRemoveVideo,
+                onCancelSend = on.onCancelSend,
                 onSend = on.onSendReply
             )
         }
@@ -327,6 +369,7 @@ private fun CircleReplyRow(
     isOwn: Boolean,
     onOpenAuthor: () -> Unit,
     onLoadPictures: () -> Unit,
+    onPlayVideo: (url: String, posterUrl: String?) -> Unit,
     onDelete: () -> Unit
 ) {
     val c = AppTheme.colors
@@ -402,6 +445,14 @@ private fun CircleReplyRow(
                     modifier = Modifier.padding(top = 8.dp)
                 )
             }
+            reply.video?.let { video ->
+                PostVideo(
+                    video = video,
+                    onPlay = { video.videoUrl?.let { url -> onPlayVideo(url, video.thumbnailUrl) } },
+                    onLongClick = onDelete,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
         }
     }
 }
@@ -410,15 +461,23 @@ private fun CircleReplyRow(
 private fun CircleReplyComposer(
     text: String,
     photos: List<String>,
+    hasVideo: Boolean,
+    videoThumb: String?,
+    videoDuration: String?,
+    sendingLabel: String?,
+    sendingProgress: Float?,
+    canCancelSend: Boolean,
     sending: Boolean,
     onTextChange: (String) -> Unit,
     onAddPhoto: () -> Unit,
     onRemovePhoto: (String) -> Unit,
+    onRemoveVideo: () -> Unit,
+    onCancelSend: () -> Unit,
     onSend: () -> Unit
 ) {
     val c = AppTheme.colors
     val hint = stringResource(R.string.p5_circles_thread_reply_hint)
-    val canSend = !sending && (text.isNotBlank() || photos.isNotEmpty())
+    val canSend = !sending && (text.isNotBlank() || photos.isNotEmpty() || hasVideo)
 
     Column(
         Modifier
@@ -469,6 +528,26 @@ private fun CircleReplyComposer(
             }
         }
 
+        if (hasVideo) {
+            ComposerVideoPreview(
+                thumbnailUri = videoThumb,
+                duration = videoDuration,
+                onRemove = onRemoveVideo,
+                width = 112.dp,
+                height = 72.dp,
+                enabled = !sending,
+                modifier = Modifier.padding(horizontal = 8.dp)
+            )
+        }
+        if (sending && !sendingLabel.isNullOrBlank()) {
+            MediaStatusBar(
+                label = sendingLabel,
+                progress = sendingProgress,
+                canCancel = canCancelSend,
+                onCancel = onCancelSend
+            )
+        }
+
         Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -476,7 +555,7 @@ private fun CircleReplyComposer(
         ) {
             IconButton48(
                 icon = AppIcons.Image,
-                contentDescription = stringResource(R.string.l1_add_photo),
+                contentDescription = stringResource(R.string.l1_add_media),
                 onClick = onAddPhoto,
                 tint = c.accent,
                 iconSize = 20.dp,
@@ -512,7 +591,7 @@ private fun CircleReplyComposer(
             }
             Box(
                 Modifier
-                    .size(44.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
                     .background(if (canSend) c.accent else c.accent.copy(alpha = 0.35f))
                     .clickable(enabled = canSend, role = Role.Button, onClick = onSend),

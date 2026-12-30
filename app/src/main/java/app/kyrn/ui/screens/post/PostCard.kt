@@ -29,6 +29,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,6 +59,11 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.kyrn.R
+import app.kyrn.feed.media.YouTubeEmbedPolicy
+import app.kyrn.feed.media.YouTubePlayerDialog
+import app.kyrn.feed.media.YouTubeUrlParser
+import app.kyrn.feed.media.YouTubeVideoRef
+import app.kyrn.net.RouteController
 import app.kyrn.shell.AppTheme
 import app.kyrn.shell.ShellThemeFor
 import app.kyrn.shell.TipHostLogic
@@ -71,7 +77,7 @@ import app.kyrn.ui.kit.IconButton48
 
 enum class TipState { Ready, Pending, Sent, Handed, Queued, Failed, Own }
 
-enum class PostStatus { SentViaNearby, WaitingToSend, WaitingToUploadPhoto }
+enum class PostStatus { SentViaNearby, WaitingToSend, WaitingToUploadPhoto, WaitingToUploadVideo }
 
 @Immutable
 data class VideoUi(
@@ -374,7 +380,12 @@ fun PostCard(post: PostUi, on: PostActions, modifier: Modifier = Modifier) {
                     modifier = Modifier.padding(top = 10.dp)
                 )
                 post.video?.let { video ->
-                    PostVideo(video = video, onPlay = on.onPlayVideo, modifier = Modifier.padding(top = 10.dp))
+                    PostVideo(
+                        video = video,
+                        onPlay = on.onPlayVideo,
+                        modifier = Modifier.padding(top = 10.dp),
+                        allowSyntheticThirdPartyThumb = !post.isNearbyOnly
+                    )
                 }
                 post.quotedPost?.let { quoted ->
                     QuotedPostCard(
@@ -425,6 +436,7 @@ internal fun LinkifiedPostText(
     longPressHandledByParent: Boolean = false
 ) {
     val linkContext = LocalContext.current
+    var youtubeRef by remember(text) { mutableStateOf<YouTubeVideoRef?>(null) }
     val (annotated, hasLinks) = remember(text, linkColor) {
         val links = PostLinks.find(text)
         if (links.isEmpty()) {
@@ -484,7 +496,12 @@ internal fun LinkifiedPostText(
                         annotated.getStringAnnotations(URL_ANNOTATION_TAG, it, it).firstOrNull()?.item
                     }
                     if (url != null) {
-                        runCatching { PostLinks.browserIntent(url)?.let(linkContext::startActivity) }
+                        val parsedYt = YouTubeUrlParser.parse(url)
+                        if (parsedYt != null) {
+                            youtubeRef = parsedYt
+                        } else {
+                            runCatching { PostLinks.browserIntent(url)?.let(linkContext::startActivity) }
+                        }
                     } else {
                         onTextClick?.invoke()
                     }
@@ -492,6 +509,9 @@ internal fun LinkifiedPostText(
             )
         }
     )
+    youtubeRef?.let { ref ->
+        YouTubePlayerDialog(ref = ref, onClose = { youtubeRef = null })
+    }
 }
 
 @Composable
@@ -927,13 +947,36 @@ private fun PostPictureTile(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun PostVideo(video: VideoUi, onPlay: () -> Unit, modifier: Modifier = Modifier) {
+internal fun PostVideo(
+    video: VideoUi,
+    onPlay: () -> Unit,
+    modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
+    allowSyntheticThirdPartyThumb: Boolean = false
+) {
     val c = AppTheme.colors
+    val context = LocalContext.current
     val playDescription = stringResource(R.string.l1_play_video)
     val thumbProvider = LocalVideoThumbnailProvider.current
+    val torMode by RouteController.modeFlow.collectAsState()
+    val torStatus by RouteController.statusFlow.collectAsState()
+    val persistedTorMode = remember(context) { RouteController.getMode(context) }
+    val ytRef = remember(video.videoUrl) { video.videoUrl?.let(YouTubeUrlParser::parse) }
     val imetaThumb = video.thumbnailUrl?.takeIf { it.isNotBlank() }
-    val fallbackUrl = if (imetaThumb == null) video.videoUrl?.takeIf { it.isNotBlank() } else null
+    val syntheticYtThumb = if (allowSyntheticThirdPartyThumb &&
+        imetaThumb == null &&
+        ytRef != null &&
+        thumbProvider.canExtract &&
+        YouTubeEmbedPolicy.shouldAllowWebView(torMode, torStatus.mode) &&
+        YouTubeEmbedPolicy.shouldAllowWebView(persistedTorMode)
+    ) {
+        ytRef.thumbnailUrl
+    } else {
+        null
+    }
+    val fallbackUrl = if (imetaThumb == null && ytRef == null) video.videoUrl?.takeIf { it.isNotBlank() } else null
     var extracted by remember(fallbackUrl, thumbProvider) {
         mutableStateOf(
             if (fallbackUrl != null && thumbProvider.canExtract) thumbProvider.peek(fallbackUrl) else null
@@ -948,31 +991,63 @@ internal fun PostVideo(video: VideoUi, onPlay: () -> Unit, modifier: Modifier = 
             extracted = thumbProvider.load(fallbackUrl)
         }
     }
-    val effectiveThumb = imetaThumb ?: extracted?.thumbnailUri
+    val effectiveThumb = imetaThumb ?: syntheticYtThumb ?: extracted?.thumbnailUri
     val effectiveDuration = video.duration ?: extracted?.duration
+    val isPlayable = !video.videoUrl.isNullOrBlank()
+    val a11yLabel = if (isPlayable) {
+        if (!effectiveDuration.isNullOrBlank()) "$playDescription, $effectiveDuration" else playDescription
+    } else {
+        stringResource(R.string.l1_video_waiting_badge)
+    }
     Box(
         modifier
             .fillMaxWidth()
             .aspectRatio(16f / 9f)
             .clip(PictureShape)
             .border(1.dp, c.line, PictureShape)
-            .semantics { contentDescription = playDescription }
-            .clickable(role = Role.Button, onClick = onPlay)
+            .semantics { contentDescription = a11yLabel }
+            .then(
+                when {
+                    isPlayable && onLongClick != null -> Modifier.combinedClickable(
+                        role = Role.Button,
+                        onClick = onPlay,
+                        onLongClick = onLongClick
+                    )
+                    isPlayable -> Modifier.clickable(role = Role.Button, onClick = onPlay)
+                    onLongClick != null -> Modifier.combinedClickable(onClick = {}, onLongClick = onLongClick)
+                    else -> Modifier
+                }
+            )
     ) {
         if (effectiveThumb != null) {
             RemoteImage(effectiveThumb, null, Modifier.fillMaxSize())
+        } else if (ytRef != null) {
+            Box(Modifier.fillMaxSize().background(Color(0xFF141418))) {
+                Text(
+                    text = "youtu.be/${ytRef.videoId}",
+                    style = AppTheme.type.small,
+                    color = Color.White.copy(alpha = 0.68f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                )
+            }
         } else {
             Box(Modifier.fillMaxSize().background(c.surface2))
         }
-        Box(
-            Modifier
-                .align(Alignment.Center)
-                .size(52.dp)
-                .clip(CircleShape)
-                .background(ScrimFill),
-            contentAlignment = Alignment.Center
-        ) {
-            AppIcon(AppIcons.Play, tint = Color.White, size = 22.dp)
+        if (isPlayable) {
+            Box(
+                Modifier
+                    .align(Alignment.Center)
+                    .size(52.dp)
+                    .clip(CircleShape)
+                    .background(ScrimFill),
+                contentAlignment = Alignment.Center
+            ) {
+                AppIcon(AppIcons.Play, tint = Color.White, size = 22.dp)
+            }
         }
         Box(
             Modifier
@@ -984,8 +1059,15 @@ internal fun PostVideo(video: VideoUi, onPlay: () -> Unit, modifier: Modifier = 
                 .padding(horizontal = 8.dp),
             contentAlignment = Alignment.Center
         ) {
-            val label = effectiveDuration?.let { stringResource(R.string.l1_video_length, it) }
-                ?: stringResource(R.string.l1_tap_to_play)
+            val label = if (!isPlayable) {
+                effectiveDuration?.let { "$it · ${stringResource(R.string.l1_video_waiting_badge)}" }
+                    ?: stringResource(R.string.l1_video_waiting_badge)
+            } else if (ytRef != null) {
+                stringResource(if (ytRef.isShort) R.string.youtube_badge_shorts else R.string.youtube_badge)
+            } else {
+                effectiveDuration?.let { stringResource(R.string.l1_video_length, it) }
+                    ?: stringResource(R.string.l1_tap_to_play)
+            }
             Text(label, style = AppTheme.type.badge, color = Color.White)
         }
     }
@@ -1281,6 +1363,7 @@ private fun statusText(status: PostStatus): String = when (status) {
     PostStatus.SentViaNearby -> stringResource(R.string.l1_status_nearby)
     PostStatus.WaitingToSend -> stringResource(R.string.l1_status_waiting)
     PostStatus.WaitingToUploadPhoto -> stringResource(R.string.l1_status_photo)
+    PostStatus.WaitingToUploadVideo -> stringResource(R.string.l1_status_video)
 }
 
 @Composable

@@ -16,14 +16,27 @@ class ComposeAndProfileLogicTest {
     fun composeNoteFollowsTheNetworkState() {
         assertEquals(ComposeNote.None, ComposeLogic.note(OfflinePill.HIDDEN))
         assertEquals(ComposeNote.NearbyPhone, ComposeLogic.note(OfflinePill.VIA_NEARBY))
+        assertEquals(ComposeNote.Offline, ComposeLogic.note(OfflinePill.NEARBY_PEERS))
         assertEquals(ComposeNote.Offline, ComposeLogic.note(OfflinePill.OFFLINE))
+        assertEquals(ComposeNote.BluetoothOff, ComposeLogic.note(OfflinePill.BLUETOOTH_OFF))
+        assertEquals(ComposeNote.NearbyOff, ComposeLogic.note(OfflinePill.NEARBY_OFF))
+        assertEquals(ComposeNote.LocationOff, ComposeLogic.note(OfflinePill.NEARBY_OFF, NearbyRadioState.LOCATION_OFF))
+        assertEquals(ComposeNote.NeedsPermission, ComposeLogic.note(OfflinePill.NEARBY_OFF, NearbyRadioState.NEEDS_PERMISSION))
+        assertEquals(ComposeNote.NotSupported, ComposeLogic.note(OfflinePill.OFFLINE, NearbyRadioState.NOT_SUPPORTED))
     }
 
     @Test
     fun postedToastFollowsTheNetworkState() {
         assertEquals(ComposeLogic.PostedToast.POSTED, ComposeLogic.postedToast(OfflinePill.HIDDEN))
         assertEquals(ComposeLogic.PostedToast.HANDED_NEARBY, ComposeLogic.postedToast(OfflinePill.VIA_NEARBY))
+        assertEquals(ComposeLogic.PostedToast.SAVED_OFFLINE, ComposeLogic.postedToast(OfflinePill.NEARBY_PEERS))
         assertEquals(ComposeLogic.PostedToast.SAVED_OFFLINE, ComposeLogic.postedToast(OfflinePill.OFFLINE))
+        assertEquals(ComposeLogic.PostedToast.SAVED_NO_RADIO, ComposeLogic.postedToast(OfflinePill.BLUETOOTH_OFF))
+        assertEquals(ComposeLogic.PostedToast.SAVED_NO_RADIO, ComposeLogic.postedToast(OfflinePill.NEARBY_OFF))
+        assertEquals(
+            ComposeLogic.PostedToast.SAVED_NO_RADIO,
+            ComposeLogic.postedToast(OfflinePill.OFFLINE, NearbyRadioState.NOT_SUPPORTED)
+        )
     }
 
     @Test

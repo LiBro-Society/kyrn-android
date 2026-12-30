@@ -54,10 +54,12 @@ import app.kyrn.ui.kit.AppIcon
 import app.kyrn.ui.kit.IconButton48
 import app.kyrn.ui.kit.SheetHost
 import app.kyrn.ui.kit.icons.AppIcons
+import app.kyrn.ui.screens.common.ComposerVideoPreview
+import app.kyrn.ui.screens.common.MediaStatusBar
 import app.kyrn.ui.screens.common.RemoteImage
 import app.kyrn.ui.screens.post.AuthorAvatar
 
-enum class ComposeNote { None, NearbyPhone, Offline }
+enum class ComposeNote { None, NearbyPhone, Offline, BluetoothOff, LocationOff, NeedsPermission, NearbyOff, NotSupported }
 
 data class ComposeAudienceOption(
     val circleId: String?,
@@ -72,6 +74,12 @@ data class ComposeUiState(
     val text: String = "",
     val note: ComposeNote = ComposeNote.None,
     val photos: List<String> = emptyList(),
+    val hasVideo: Boolean = false,
+    val videoThumbnailUrl: String? = null,
+    val videoDuration: String? = null,
+    val statusLabel: String? = null,
+    val statusProgress: Float? = null,
+    val canCancelSend: Boolean = false,
     val audienceOptions: List<ComposeAudienceOption> = emptyList(),
     val selectedCircleId: String? = null,
     val busy: Boolean = false
@@ -79,17 +87,20 @@ data class ComposeUiState(
 
 data class ComposeActions(
     val onCancel: () -> Unit = {},
+    val onCancelSend: () -> Unit = {},
     val onPost: () -> Unit = {},
     val onTextChange: (String) -> Unit = {},
     val onAddPhoto: () -> Unit = {},
     val onRemovePhoto: (String) -> Unit = {},
-    val onSelectAudience: (String?) -> Unit = {}
+    val onRemoveVideo: () -> Unit = {},
+    val onSelectAudience: (String?) -> Unit = {},
+    val onFixRadio: () -> Unit = {}
 )
 
 @Composable
 fun ComposeScreen(state: ComposeUiState, on: ComposeActions, modifier: Modifier = Modifier) {
     val c = AppTheme.colors
-    val canPost = (state.text.isNotBlank() || state.photos.isNotEmpty()) && !state.busy
+    val canPost = (state.text.isNotBlank() || state.photos.isNotEmpty() || state.hasVideo) && !state.busy
     var showAudienceSheet by remember { mutableStateOf(false) }
     val selectedOption = remember(state.audienceOptions, state.selectedCircleId) {
         state.audienceOptions.firstOrNull { it.circleId == state.selectedCircleId }
@@ -144,7 +155,7 @@ fun ComposeScreen(state: ComposeUiState, on: ComposeActions, modifier: Modifier 
                 }
             }
             if (state.note != ComposeNote.None) {
-                OfflineNote(state.note)
+                OfflineNote(state.note, on.onFixRadio)
             }
             Row(
                 Modifier
@@ -172,7 +183,24 @@ fun ComposeScreen(state: ComposeUiState, on: ComposeActions, modifier: Modifier 
                     if (state.photos.isNotEmpty()) {
                         PhotoPreviews(photos = state.photos, onRemove = on.onRemovePhoto)
                     }
+                    if (state.hasVideo) {
+                        ComposerVideoPreview(
+                            thumbnailUri = state.videoThumbnailUrl,
+                            duration = state.videoDuration,
+                            onRemove = on.onRemoveVideo,
+                            enabled = !state.busy,
+                            modifier = Modifier.padding(bottom = 12.dp)
+                        )
+                    }
                 }
+            }
+            if (state.busy && !state.statusLabel.isNullOrBlank()) {
+                MediaStatusBar(
+                    label = state.statusLabel,
+                    progress = state.statusProgress,
+                    canCancel = state.canCancelSend,
+                    onCancel = on.onCancelSend
+                )
             }
             HorizontalDivider(thickness = 1.dp, color = c.line)
             Row(
@@ -184,9 +212,10 @@ fun ComposeScreen(state: ComposeUiState, on: ComposeActions, modifier: Modifier 
             ) {
                 IconButton48(
                     icon = AppIcons.Image,
-                    contentDescription = stringResource(R.string.l1_add_photo),
+                    contentDescription = stringResource(R.string.l1_add_media),
                     onClick = on.onAddPhoto,
-                    tint = c.accent
+                    tint = c.accent,
+                    enabled = !state.busy
                 )
                 Text(
                     text = stringResource(
@@ -326,32 +355,65 @@ private fun AudiencePickerSheetContent(
 }
 
 @Composable
-private fun OfflineNote(note: ComposeNote) {
+private fun OfflineNote(note: ComposeNote, onFixRadio: () -> Unit) {
     val c = AppTheme.colors
-    val nearby = note == ComposeNote.NearbyPhone
+    val warnDot = note != ComposeNote.NearbyPhone && note != ComposeNote.Offline
+    val actionRes = when (note) {
+        ComposeNote.BluetoothOff, ComposeNote.NearbyOff -> R.string.c3_offline_turn_on_action
+        ComposeNote.LocationOff -> R.string.c3_offline_open_settings_action
+        ComposeNote.NeedsPermission -> R.string.c3_offline_allow_action
+        else -> null
+    }
+    val textRes = when (note) {
+        ComposeNote.NearbyPhone -> R.string.l1_note_nearby_phone
+        ComposeNote.BluetoothOff -> R.string.l1_note_bluetooth_off
+        ComposeNote.LocationOff -> R.string.l1_note_location_off
+        ComposeNote.NeedsPermission -> R.string.l1_note_needs_permission
+        ComposeNote.NearbyOff -> R.string.l1_note_nearby_off
+        ComposeNote.NotSupported -> R.string.l1_note_not_supported
+        else -> R.string.l1_note_offline
+    }
+    val shape = RoundedCornerShape(12.dp)
     Row(
         Modifier
             .fillMaxWidth()
             .padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .border(1.dp, c.line, RoundedCornerShape(12.dp))
+            .heightIn(min = if (actionRes != null) 48.dp else 0.dp)
+            .clip(shape)
+            .border(1.dp, c.line, shape)
             .background(c.surface)
+            .then(
+                if (actionRes != null) {
+                    Modifier.clickable(role = Role.Button, onClick = onFixRadio)
+                } else {
+                    Modifier
+                }
+            )
             .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.Top,
+        verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Box(
             Modifier
-                .padding(top = 5.dp)
                 .size(8.dp)
                 .clip(CircleShape)
-                .background(if (nearby) c.accent else c.warn)
+                .background(if (warnDot) c.warn else c.accent)
         )
         Text(
-            text = stringResource(if (nearby) R.string.l1_note_nearby_phone else R.string.l1_note_offline),
+            text = stringResource(textRes),
             style = AppTheme.type.caption.copy(lineHeight = 18.sp),
-            color = c.muted
+            color = c.muted,
+            modifier = Modifier.weight(1f)
         )
+        if (actionRes != null) {
+            Text(
+                text = stringResource(actionRes),
+                style = AppTheme.type.captionSemi,
+                color = c.accent,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
     }
 }
 

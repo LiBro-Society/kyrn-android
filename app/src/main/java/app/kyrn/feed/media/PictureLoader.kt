@@ -97,6 +97,10 @@ object PictureLoader {
             VideoPlayback.clear(context)
         } catch (_: Exception) {
         }
+        try {
+            VideoPreparer.clearScratch(context)
+        } catch (_: Exception) {
+        }
     }
 }
 

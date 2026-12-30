@@ -75,7 +75,8 @@ data class ChatPaymentEntry(
     @SerializedName("verifiedByRelay") val verifiedByRelay: Boolean = false,
     @SerializedName("relayRefuted") val relayRefuted: Boolean = false,
     @SerializedName("refuted") val refuted: Boolean = false,
-    @SerializedName("fromStranger") val fromStranger: Boolean = false
+    @SerializedName("fromStranger") val fromStranger: Boolean = false,
+    @SerializedName("hiddenInChat") val hiddenInChat: Boolean = false
 ) {
     @Suppress("USELESS_CAST", "SENSELESS_COMPARISON")
     fun hasTxId(): Boolean = (txId as String?).isNullOrBlank().not()
@@ -105,6 +106,22 @@ object ChatPaymentStore {
 
     @Volatile
     private var loaded = false
+
+    @Volatile
+    private var generation = 0L
+
+    fun writeGeneration(): Long = generation
+
+    private fun isWriteAllowedLocked(normOwner: String, expectedGeneration: Long?): Boolean {
+        if (FeedAccount.state.value.wiping) return false
+        if (expectedGeneration != null && generation != expectedGeneration) return false
+        val state = FeedAccount.state.value
+        if (state.loaded) {
+            val active = state.publicKeyHex?.trim()?.lowercase()
+            if (active != normOwner) return false
+        }
+        return true
+    }
 
     private val pendingTransforms = mutableListOf<(List<ChatPaymentEntry>) -> List<ChatPaymentEntry>>()
 
@@ -184,30 +201,51 @@ object ChatPaymentStore {
         context: Context,
         peerPubkey: String,
         record: PaymentRecord,
-        ownerPubkey: String = FeedAccount.state.value.publicKeyHex.orEmpty()
+        ownerPubkey: String = FeedAccount.state.value.publicKeyHex.orEmpty(),
+        expectedGeneration: Long? = null
     ) {
+        val normOwner = ownerPubkey.trim().lowercase()
+        if (normOwner.isEmpty()) return
         load(context)
-        update(context) { list ->
-            recordOutgoingInList(list, ownerPubkey, peerPubkey, record)
+        update(context, allowed = { isWriteAllowedLocked(normOwner, expectedGeneration) }) { list ->
+            recordOutgoingInList(list, normOwner, peerPubkey, record)
         }
     }
 
     fun markDmSent(
         context: Context,
         txId: String,
-        ownerPubkey: String = FeedAccount.state.value.publicKeyHex.orEmpty()
+        ownerPubkey: String = FeedAccount.state.value.publicKeyHex.orEmpty(),
+        expectedGeneration: Long? = null
     ) {
         load(context)
         val normTx = txId.trim().lowercase()
         val normOwner = ownerPubkey.trim().lowercase()
         if (normTx.isEmpty() || normOwner.isEmpty()) return
-        update(context) { list ->
-            list.map {
+        update(context, allowed = { isWriteAllowedLocked(normOwner, expectedGeneration) }) { list ->
+            list.mapNotNull {
                 if (it.txId == normTx && it.outgoing && it.safeOwner() == normOwner) {
-                    it.copy(dmSent = true)
+                    if (it.hiddenInChat) null else it.copy(dmSent = true)
                 } else {
                     it
                 }
+            }
+        }
+    }
+
+    fun dropHiddenTerminalOutgoing(
+        context: Context,
+        txIds: Collection<String>,
+        ownerPubkey: String = FeedAccount.state.value.publicKeyHex.orEmpty(),
+        expectedGeneration: Long? = null
+    ) {
+        val normOwner = ownerPubkey.trim().lowercase()
+        val normIds = txIds.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+        if (normOwner.isEmpty() || normIds.isEmpty()) return
+        load(context)
+        update(context, allowed = { isWriteAllowedLocked(normOwner, expectedGeneration) }) { list ->
+            list.filterNot {
+                it.outgoing && !it.dmSent && it.hiddenInChat && it.safeOwner() == normOwner && it.txId in normIds
             }
         }
     }
@@ -220,14 +258,17 @@ object ChatPaymentStore {
         ownerPubkey: String = FeedAccount.state.value.publicKeyHex.orEmpty(),
         verifiedByRelay: Boolean = false,
         fromStranger: Boolean = false,
-        receivedAtMs: Long = System.currentTimeMillis()
+        receivedAtMs: Long = System.currentTimeMillis(),
+        expectedGeneration: Long? = null
     ): Boolean {
+        val normOwner = ownerPubkey.trim().lowercase()
+        if (normOwner.isEmpty()) return false
         load(context)
         var addedNew = false
-        val ranLoaded = update(context) { list ->
+        val ranLoaded = update(context, allowed = { isWriteAllowedLocked(normOwner, expectedGeneration) }) { list ->
             val (next, added) = recordIncomingWithResult(
                 list = list,
-                ownerPubkey = ownerPubkey,
+                ownerPubkey = normOwner,
                 senderPubkey = senderPubkey,
                 payload = payload,
                 timestampMs = timestampMs,
@@ -286,13 +327,16 @@ object ChatPaymentStore {
         verifiedAmountSompi: Long,
         verifiedAddress: String,
         verifiedKaspaSigHex: String,
-        ownerPubkey: String = FeedAccount.state.value.publicKeyHex.orEmpty()
+        ownerPubkey: String = FeedAccount.state.value.publicKeyHex.orEmpty(),
+        expectedGeneration: Long? = null
     ) {
+        val normOwner = ownerPubkey.trim().lowercase()
+        if (normOwner.isEmpty()) return
         load(context)
-        update(context) { list ->
+        update(context, allowed = { isWriteAllowedLocked(normOwner, expectedGeneration) }) { list ->
             markIncomingVerifiedInList(
                 list = list,
-                ownerPubkey = ownerPubkey,
+                ownerPubkey = normOwner,
                 txId = txId,
                 verifiedPeerPubkey = verifiedPeerPubkey,
                 verifiedAmountSompi = verifiedAmountSompi,
@@ -309,13 +353,16 @@ object ChatPaymentStore {
         verifiedAmountSompi: Long,
         verifiedAddress: String,
         verifiedKaspaSigHex: String,
-        ownerPubkey: String = FeedAccount.state.value.publicKeyHex.orEmpty()
+        ownerPubkey: String = FeedAccount.state.value.publicKeyHex.orEmpty(),
+        expectedGeneration: Long? = null
     ) {
+        val normOwner = ownerPubkey.trim().lowercase()
+        if (normOwner.isEmpty()) return
         load(context)
-        update(context) { list ->
+        update(context, allowed = { isWriteAllowedLocked(normOwner, expectedGeneration) }) { list ->
             markIncomingRelayVerifiedInList(
                 list = list,
-                ownerPubkey = ownerPubkey,
+                ownerPubkey = normOwner,
                 txId = txId,
                 peerPubkey = peerPubkey,
                 verifiedAmountSompi = verifiedAmountSompi,
@@ -329,13 +376,16 @@ object ChatPaymentStore {
         context: Context,
         txId: String,
         peerPubkey: String,
-        ownerPubkey: String
+        ownerPubkey: String,
+        expectedGeneration: Long? = null
     ) {
+        val normOwner = ownerPubkey.trim().lowercase()
+        if (normOwner.isEmpty()) return
         load(context)
-        update(context) { list ->
+        update(context, allowed = { isWriteAllowedLocked(normOwner, expectedGeneration) }) { list ->
             markIncomingRefutedInList(
                 list = list,
-                ownerPubkey = ownerPubkey,
+                ownerPubkey = normOwner,
                 txId = txId,
                 peerPubkey = peerPubkey
             )
@@ -346,18 +396,24 @@ object ChatPaymentStore {
         context: Context,
         txId: String,
         peerPubkey: String,
-        ownerPubkey: String = FeedAccount.state.value.publicKeyHex.orEmpty()
+        ownerPubkey: String = FeedAccount.state.value.publicKeyHex.orEmpty(),
+        expectedGeneration: Long? = null
     ) {
+        val normOwner = ownerPubkey.trim().lowercase()
+        if (normOwner.isEmpty()) return
         load(context)
-        update(context) { list ->
+        update(context, allowed = { isWriteAllowedLocked(normOwner, expectedGeneration) }) { list ->
             revokeIncomingRelayVerificationInList(
                 list = list,
-                ownerPubkey = ownerPubkey,
+                ownerPubkey = normOwner,
                 txId = txId,
                 peerPubkey = peerPubkey
             )
         }
     }
+
+    fun incomingTombstoneId(peerPubkey: String, txId: String): String =
+        "kaspa_pay:${peerPubkey.trim().lowercase()}:${txId.trim().lowercase()}"
 
     fun removePeer(
         context: Context,
@@ -368,10 +424,40 @@ object ChatPaymentStore {
         val normPeer = peerPubkey.trim().lowercase()
         val normOwner = ownerPubkey.trim().lowercase()
         if (normPeer.isEmpty() || normOwner.isEmpty()) return
+        val tombstones = LinkedHashSet<String>()
         update(context) { list ->
-            removeIncomingForPeerInList(list, normOwner, normPeer)
+            list.forEach { entry ->
+                if (!entry.outgoing && entry.safeOwner() == normOwner && entry.peerPubkey.equals(normPeer, ignoreCase = true)) {
+                    tombstones.add(incomingTombstoneId(entry.peerPubkey, entry.txId))
+                }
+            }
+            removePeerFromChatInList(list, normOwner, normPeer)
+        }
+        if (tombstones.isNotEmpty()) {
+            runCatching {
+                app.kyrn.services.ChatStore.getInstance(context).recordDeletedTombstones(tombstones, owner = normOwner)
+            }
         }
         BaseChatPaymentStore.removePeer(context, normPeer, normOwner)
+    }
+
+    internal fun removePeerFromChatInList(
+        list: List<ChatPaymentEntry>,
+        ownerPubkey: String,
+        peerPubkey: String
+    ): List<ChatPaymentEntry> {
+        val normPeer = peerPubkey.trim().lowercase()
+        val normOwner = ownerPubkey.trim().lowercase()
+        if (normPeer.isEmpty() || normOwner.isEmpty()) return list
+        return list.mapNotNull { entry ->
+            if (entry.safeOwner() != normOwner || !entry.peerPubkey.equals(normPeer, ignoreCase = true)) {
+                entry
+            } else if (!entry.outgoing || entry.dmSent) {
+                null
+            } else {
+                entry.copy(hiddenInChat = true)
+            }
+        }
     }
 
     internal fun removeIncomingForPeerInList(
@@ -391,7 +477,7 @@ object ChatPaymentStore {
         val normPeer = peerPubkey.trim().lowercase()
         if (normPeer.isEmpty()) return false
         return _entries.value.any {
-            it.outgoing && it.matchesOwner(ownerPubkey) && it.peerPubkey.equals(normPeer, ignoreCase = true)
+            it.outgoing && !it.hiddenInChat && it.matchesOwner(ownerPubkey) && it.peerPubkey.equals(normPeer, ignoreCase = true)
         }
     }
 
@@ -403,6 +489,7 @@ object ChatPaymentStore {
         }
         load(context)
         synchronized(lock) {
+            generation++
             val ranLoaded = update(context) { list -> clearOtherOwnersInList(list, normKeep) }
             if (ranLoaded) {
                 removeUnreadableBackups(context)
@@ -434,6 +521,7 @@ object ChatPaymentStore {
 
     fun clear(context: Context): Boolean {
         val cleared = synchronized(lock) {
+            generation++
             _entries.value = emptyList()
             pendingTransforms.clear()
             dropBackupsOnLoad = false
@@ -744,17 +832,18 @@ object ChatPaymentStore {
             emptySet()
         }
         val evictable = afterPeerCap.withIndex()
-            .filter { !(it.value.outgoing && !it.value.dmSent) }
+            .filter { !(it.value.outgoing && !it.value.dmSent && !it.value.hiddenInChat) }
             .sortedWith(
                 compareBy<IndexedValue<ChatPaymentEntry>>(
                     {
                         when {
                             !it.value.outgoing && (it.value.refuted || it.value.relayRefuted) -> 0
                             !it.value.outgoing && !it.value.verifiedOnNetwork && !it.value.verifiedByRelay && it.value.fromStranger -> 1
-                            !it.value.outgoing && !it.value.verifiedOnNetwork && !it.value.verifiedByRelay && it.index !in protectedIndices -> 2
-                            !it.value.outgoing && !it.value.verifiedOnNetwork && it.value.verifiedByRelay && it.index !in protectedIndices -> 3
-                            it.value.outgoing || it.value.verifiedOnNetwork -> 4
-                            else -> 5
+                            it.value.outgoing && !it.value.dmSent && it.value.hiddenInChat -> 2
+                            !it.value.outgoing && !it.value.verifiedOnNetwork && !it.value.verifiedByRelay && it.index !in protectedIndices -> 3
+                            !it.value.outgoing && !it.value.verifiedOnNetwork && it.value.verifiedByRelay && it.index !in protectedIndices -> 4
+                            it.value.outgoing || it.value.verifiedOnNetwork -> 5
+                            else -> 6
                         }
                     },
                     { it.value.timestampMs },
@@ -766,9 +855,15 @@ object ChatPaymentStore {
         return if (evictable.isEmpty()) afterPeerCap else afterPeerCap.filterIndexed { idx, _ -> idx !in evictable }
     }
 
-    private fun update(context: Context, transform: (List<ChatPaymentEntry>) -> List<ChatPaymentEntry>): Boolean {
+    private fun update(
+        context: Context,
+        allowed: () -> Boolean = { true },
+        transform: (List<ChatPaymentEntry>) -> List<ChatPaymentEntry>
+    ): Boolean {
         synchronized(lock) {
+            if (!allowed()) return false
             load(context)
+            if (!allowed()) return false
             val next = transform(_entries.value)
             _entries.value = next
             if (!loaded) {
@@ -1049,12 +1144,20 @@ object ChatPaymentController {
         if (pending.isEmpty()) return
 
         val byTx = payments.associateBy { it.txId.trim().lowercase() }
+        val hiddenFailed = pending.filter { entry ->
+            val st = byTx[entry.txId]?.status
+            entry.hiddenInChat && (st == PaymentStatus.FAILED || st == PaymentStatus.EXPIRED)
+        }.map { it.txId }
+        if (hiddenFailed.isNotEmpty()) {
+            ChatPaymentStore.dropHiddenTerminalOutgoing(appCtx, hiddenFailed, normOwner)
+        }
         val accepted = pending.filter { entry ->
             val rec = byTx[entry.txId]
             rec != null && (rec.status == PaymentStatus.ACCEPTED || rec.status == PaymentStatus.CONFIRMED)
         }
         if (accepted.isEmpty()) return
 
+        val writeGen = ChatPaymentStore.writeGeneration()
         scope.launch {
             val senderIdentity = NostrIdentityBridge.getCurrentNostrIdentity(appCtx) ?: return@launch
             val senderPub = senderIdentity.publicKeyHex.trim().lowercase()
@@ -1123,7 +1226,7 @@ object ChatPaymentController {
                         }
                     }.getOrNull() ?: continue
                     publishNoticeWraps(appCtx, relayManager, entry.peerPubkey, giftWraps, plan.targets)
-                    ChatPaymentStore.markDmSent(appCtx, entry.txId, senderPub)
+                    ChatPaymentStore.markDmSent(appCtx, entry.txId, senderPub, expectedGeneration = writeGen)
                     cancelOfflineNoticeState(entry.txId)
                 } finally {
                     releaseDmSendClaim(entry.txId)
@@ -1926,6 +2029,7 @@ object ChatPaymentController {
         val normSender = senderPubkey.trim().lowercase()
         if (normOwner.isEmpty() || normSender.isEmpty()) return
         val appCtx = context.applicationContext
+        val writeGen = ChatPaymentStore.writeGeneration()
         scope.launch {
             ChatPaymentStore.load(appCtx)
             val currentEntries = ChatPaymentStore.entries.value
@@ -1974,7 +2078,8 @@ object ChatPaymentController {
                         verifiedAmountSompi = result.verifiedAmountSompi,
                         verifiedAddress = payload.address,
                         verifiedKaspaSigHex = sig,
-                        ownerPubkey = normOwner
+                        ownerPubkey = normOwner,
+                        expectedGeneration = writeGen
                     )
                     runCatching { KaspaWalletRuntime.triggerEarlyPollIfOnline(appCtx, txId = null) }
                 }
@@ -1985,7 +2090,8 @@ object ChatPaymentController {
                         context = appCtx,
                         txId = payload.txId,
                         peerPubkey = normSender,
-                        ownerPubkey = normOwner
+                        ownerPubkey = normOwner,
+                        expectedGeneration = writeGen
                     )
                 }
                 is DirectChatPaymentCheckResult.NotFound -> {
@@ -1996,7 +2102,8 @@ object ChatPaymentController {
                                 context = appCtx,
                                 txId = payload.txId,
                                 peerPubkey = normSender,
-                                ownerPubkey = normOwner
+                                ownerPubkey = normOwner,
+                                expectedGeneration = writeGen
                             )
                         }
                     }
@@ -2041,7 +2148,8 @@ object ChatPaymentController {
                                         verifiedAmountSompi = retryResult.verifiedAmountSompi,
                                         verifiedAddress = payload.address,
                                         verifiedKaspaSigHex = sig,
-                                        ownerPubkey = normOwner
+                                        ownerPubkey = normOwner,
+                                        expectedGeneration = writeGen
                                     )
                                     runCatching { KaspaWalletRuntime.triggerEarlyPollIfOnline(appCtx, txId = null) }
                                 }
@@ -2053,7 +2161,8 @@ object ChatPaymentController {
                                         context = appCtx,
                                         txId = payload.txId,
                                         peerPubkey = normSender,
-                                        ownerPubkey = normOwner
+                                        ownerPubkey = normOwner,
+                                        expectedGeneration = writeGen
                                     )
                                 }
                             }
@@ -2073,7 +2182,8 @@ object ChatPaymentController {
                                 verifiedAmountSompi = payload.amountSompi,
                                 verifiedAddress = payload.address,
                                 verifiedKaspaSigHex = sig,
-                                ownerPubkey = normOwner
+                                ownerPubkey = normOwner,
+                                expectedGeneration = writeGen
                             )
                         }
                     }
@@ -2271,6 +2381,7 @@ object ChatPaymentController {
         val normTx = txId.trim().lowercase()
         if (normTx.isEmpty()) return
         val appCtx = context.applicationContext
+        val writeGen = ChatPaymentStore.writeGeneration()
         scope.launch {
             if (!FeedAccount.state.value.loaded) {
                 runCatching { FeedAccount.ensureInit(appCtx) }
@@ -2300,7 +2411,8 @@ object ChatPaymentController {
                             verifiedAmountSompi = verifiedSompi,
                             verifiedAddress = entry.address,
                             verifiedKaspaSigHex = sig,
-                            ownerPubkey = ownerPub
+                            ownerPubkey = ownerPub,
+                            expectedGeneration = writeGen
                         )
                         markedVerified = true
                     }
@@ -2312,7 +2424,8 @@ object ChatPaymentController {
                             context = appCtx,
                             txId = entry.txId,
                             peerPubkey = entry.peerPubkey,
-                            ownerPubkey = ownerPub
+                            ownerPubkey = ownerPub,
+                            expectedGeneration = writeGen
                         )
                     }
                 },
@@ -2394,7 +2507,7 @@ object ChatPaymentTimeline {
         val normPeer = peerPubkey.trim().lowercase()
         val paymentItems = entries
             .asSequence()
-            .filter { it.matchesOwner(ownerPubkey) && it.peerPubkey.equals(normPeer, ignoreCase = true) }
+            .filter { !it.hiddenInChat && it.matchesOwner(ownerPubkey) && it.peerPubkey.equals(normPeer, ignoreCase = true) }
             .mapNotNull { entry ->
                 if (entry.outgoing) {
                     val live = livePaymentsByTxId[entry.txId.lowercase()] ?: return@mapNotNull null

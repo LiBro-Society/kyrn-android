@@ -25,16 +25,6 @@ import java.util.Collections
 import java.util.WeakHashMap
 import java.util.concurrent.atomic.AtomicReference
 
-/**
- * Clean-room notification manager for Kyrn (pure MPL-2.0).
- *
- * Security invariants:
- * - DM channel uses `VISIBILITY_PRIVATE` with generic `"New message"` public lock-screen copy.
- * - Generates a fresh 256-bit `SecureRandom` token per process, attached to every internal
- *   `PendingIntent` and verified in constant time with [MessageDigest.isEqual].
- * - Validates every peer/conversation ID (trimmed, non-empty, <= 128 chars, zero ISO controls).
- * - Clears all notifications and in-memory pending state on account reset / panic wipe.
- */
 class KyrnNotifier(
     private val context: Context,
     private val compat: NotificationManagerCompat = NotificationManagerCompat.from(context.applicationContext),
@@ -281,7 +271,12 @@ class KyrnNotifier(
                 stopIntent,
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )
-            val title = if (pausedReason != null) "Nearby paused" else "Nearby active"
+            val isStarting = pausedReason?.startsWith("Starting") == true
+            val title = when {
+                isStarting -> "Starting Nearby"
+                pausedReason != null -> "Nearby paused"
+                else -> "Nearby active"
+            }
             val body = pausedReason ?: "Bluetooth nearby sync is running"
             val publicSyncNotification = NotificationCompat.Builder(app, SYNC_CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_notification)

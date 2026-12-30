@@ -21,11 +21,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-/**
- * Single process-wide owner of Layer B's [LinkController], [LinkOfflineTransportBridge], and
- * attached nearby services ([GatewayService], [BoardService], [NearbyFeedService]).
- * Clean-room pure MPL-2.0 replacement for `MeshServiceHolder`.
- */
 object LinkServiceHolder {
     private val wipeLock = Any()
 
@@ -206,7 +201,7 @@ object LinkServiceHolder {
     private fun wireServices(app: Context, controller: LinkController) {
         GatewayService.shared.attach(app)
         GatewayService.shared.attachLinkController(controller)
-        BoardService.attach(app, controller.envelopeQueue) { ChatStateHub.nickname.value }
+        BoardService.attach(app, controller.envelopeQueue) { ChatStateHub.nickname.value }.start()
         NearbyFeedService.attach(app, controller.envelopeQueue)
         FeedNetwork.pqPrekeyEnvelopeSink = { env -> controller.enqueueLocalEnvelope(env) }
         val acct = FeedAccount.state.value

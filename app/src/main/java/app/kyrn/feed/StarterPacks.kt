@@ -1,6 +1,8 @@
 package app.kyrn.feed
 
 import android.content.Context
+import app.kyrn.net.RouteController
+import app.kyrn.net.RouteMode
 import app.kyrn.nostr.NostrEvent
 import app.kyrn.nostr.NostrFilter
 import app.kyrn.nostr.NostrKind
@@ -23,7 +25,35 @@ object StarterPacks {
         DE("starter-de"),
         FR("starter-fr"),
         AR("starter-ar"),
-        SOUTH_ASIA("starter-in")
+        SOUTH_ASIA("starter-in"),
+        AF("starter-af"),
+        LATAM("starter-latam"),
+        EU("starter-eu"),
+        OC("starter-oc")
+    }
+
+    data class ResolvedLocation(
+        val countryCode: String?,
+        val macroRegion: Region
+    ) {
+        private val validCountry: String?
+            get() = countryCode?.trim()?.takeIf { ISO2.matches(it) }?.lowercase(Locale.ROOT)
+
+        val countryDTag: String?
+            get() = validCountry?.let { "starter-cc-$it" }
+
+        val cacheKey: String
+            get() = "${countryDTag ?: "none"}|${macroRegion.dTag}"
+
+        fun cacheKey(includeCountry: Boolean): String =
+            if (includeCountry) cacheKey else "tor|${macroRegion.dTag}"
+
+        val regionLabels: List<String>
+            get() = listOfNotNull(
+                validCountry?.let { "cc-$it" },
+                macroRegion.dTag.removePrefix("starter-").takeIf { it != "global" },
+                "global"
+            ).distinct()
     }
 
     data class ParsedPack(
@@ -50,6 +80,7 @@ object StarterPacks {
 
     private val HEX64 = Regex("^[0-9a-f]{64}$")
     private val HEX128 = Regex("^[0-9a-f]{128}$")
+    private val ISO2 = Regex("^[A-Za-z]{2}$")
 
     val CURATOR_PUBKEYS: List<String> = listOf(
         "5983bbb5da1c94d2770c9ee346a4efb89fffa6e26f0db9c7aab299ae1860ed1b"
@@ -129,15 +160,111 @@ object StarterPacks {
         "Asia/Beirut", "Asia/Kuwait", "Asia/Qatar", "Asia/Muscat", "Asia/Bahrain"
     )
 
-    fun resolveRegion(
+    private val AF_COUNTRIES = setOf(
+        "NG", "ZA", "KE", "GH", "ET", "TZ", "UG", "SN", "CM", "CI",
+        "RW", "ZW", "SD", "LY", "ER", "AO", "MZ", "EG", "MA", "DZ", "TN"
+    )
+    private val LATAM_COUNTRIES = setOf(
+        "MX", "BR", "AR", "CO", "CL", "PE", "VE", "EC", "UY", "PY",
+        "BO", "CR", "PA", "GT", "DO", "CU", "PR", "SV", "HN", "NI",
+        "JM", "TT", "BS", "BB", "GY", "SR", "BZ", "HT"
+    )
+    private val EU_COUNTRIES = setOf(
+        "IT", "NL", "SE", "NO", "DK", "FI", "PL", "CZ", "HU", "RO",
+        "GR", "UA", "TR", "RU", "BG", "HR", "RS", "SK", "SI", "EE",
+        "LV", "LT", "IS", "LU", "CY", "MT", "BY", "MD"
+    )
+    private val OC_COUNTRIES = setOf("AU", "NZ", "FJ", "PG", "GU", "WS", "TO")
+
+    private val TIMEZONE_TO_COUNTRY: Map<String, String> = mapOf(
+        "America/New_York" to "US", "America/Detroit" to "US", "America/Chicago" to "US",
+        "America/Denver" to "US", "America/Phoenix" to "US", "America/Los_Angeles" to "US",
+        "America/Anchorage" to "US", "Pacific/Honolulu" to "US", "America/Indiana/Indianapolis" to "US",
+        "America/Toronto" to "CA", "America/Vancouver" to "CA", "America/Edmonton" to "CA",
+        "America/Winnipeg" to "CA", "America/Halifax" to "CA", "America/St_Johns" to "CA",
+        "America/Montreal" to "CA",
+        "America/Mexico_City" to "MX", "America/Monterrey" to "MX", "America/Tijuana" to "MX",
+        "America/Cancun" to "MX", "America/Merida" to "MX", "America/Chihuahua" to "MX",
+        "America/Sao_Paulo" to "BR", "America/Fortaleza" to "BR", "America/Recife" to "BR",
+        "America/Belem" to "BR", "America/Manaus" to "BR", "America/Bahia" to "BR",
+        "America/Cuiaba" to "BR", "America/Porto_Velho" to "BR",
+        "America/Argentina/Buenos_Aires" to "AR", "America/Buenos_Aires" to "AR",
+        "America/Argentina/Cordoba" to "AR", "America/Argentina/Mendoza" to "AR",
+        "America/Bogota" to "CO", "America/Santiago" to "CL", "America/Lima" to "PE",
+        "America/Caracas" to "VE", "America/Guayaquil" to "EC", "America/Montevideo" to "UY",
+        "America/Asuncion" to "PY", "America/La_Paz" to "BO", "America/Costa_Rica" to "CR",
+        "America/Panama" to "PA", "America/Guatemala" to "GT", "America/Santo_Domingo" to "DO",
+        "America/Havana" to "CU", "America/Puerto_Rico" to "PR", "America/El_Salvador" to "SV",
+        "America/Tegucigalpa" to "HN", "America/Managua" to "NI", "America/Jamaica" to "JM",
+        "America/Port_of_Spain" to "TT", "America/Nassau" to "BS", "America/Barbados" to "BB",
+        "Europe/London" to "GB", "Europe/Dublin" to "IE", "Europe/Paris" to "FR",
+        "Europe/Berlin" to "DE", "Europe/Munich" to "DE", "Europe/Vienna" to "AT",
+        "Europe/Zurich" to "CH", "Europe/Madrid" to "ES", "Atlantic/Canary" to "ES",
+        "Europe/Lisbon" to "PT", "Atlantic/Azores" to "PT", "Europe/Rome" to "IT",
+        "Europe/Amsterdam" to "NL", "Europe/Brussels" to "BE", "Europe/Stockholm" to "SE",
+        "Europe/Oslo" to "NO", "Europe/Copenhagen" to "DK", "Europe/Helsinki" to "FI",
+        "Europe/Warsaw" to "PL", "Europe/Prague" to "CZ", "Europe/Budapest" to "HU",
+        "Europe/Bucharest" to "RO", "Europe/Athens" to "GR", "Europe/Kyiv" to "UA",
+        "Europe/Kiev" to "UA", "Europe/Istanbul" to "TR", "Asia/Istanbul" to "TR",
+        "Europe/Moscow" to "RU", "Europe/Samara" to "RU", "Asia/Yekaterinburg" to "RU",
+        "Asia/Novosibirsk" to "RU", "Asia/Vladivostok" to "RU",
+        "Europe/Sofia" to "BG", "Europe/Zagreb" to "HR", "Europe/Belgrade" to "RS",
+        "Europe/Bratislava" to "SK", "Europe/Ljubljana" to "SI", "Europe/Tallinn" to "EE",
+        "Europe/Riga" to "LV", "Europe/Vilnius" to "LT", "Atlantic/Reykjavik" to "IS",
+        "Europe/Luxembourg" to "LU", "Asia/Nicosia" to "CY", "Europe/Malta" to "MT",
+        "Africa/Lagos" to "NG", "Africa/Johannesburg" to "ZA", "Africa/Nairobi" to "KE",
+        "Africa/Cairo" to "EG", "Africa/Casablanca" to "MA", "Africa/Algiers" to "DZ",
+        "Africa/Tunis" to "TN", "Africa/Accra" to "GH", "Africa/Addis_Ababa" to "ET",
+        "Africa/Dar_es_Salaam" to "TZ", "Africa/Kampala" to "UG", "Africa/Dakar" to "SN",
+        "Africa/Douala" to "CM", "Africa/Abidjan" to "CI", "Africa/Kigali" to "RW",
+        "Africa/Harare" to "ZW", "Africa/Khartoum" to "SD", "Africa/Tripoli" to "LY",
+        "Africa/Luanda" to "AO", "Africa/Maputo" to "MZ", "Africa/Asmara" to "ER",
+        "Africa/Asmera" to "ER",
+        "Asia/Riyadh" to "SA", "Asia/Dubai" to "AE", "Asia/Jerusalem" to "IL",
+        "Asia/Tel_Aviv" to "IL", "Asia/Amman" to "JO", "Asia/Beirut" to "LB",
+        "Asia/Baghdad" to "IQ", "Asia/Kuwait" to "KW", "Asia/Qatar" to "QA",
+        "Asia/Muscat" to "OM", "Asia/Bahrain" to "BH",
+        "Asia/Kolkata" to "IN", "Asia/Calcutta" to "IN", "Asia/Karachi" to "PK",
+        "Asia/Dhaka" to "BD", "Asia/Colombo" to "LK", "Asia/Kathmandu" to "NP",
+        "Asia/Katmandu" to "NP",
+        "Asia/Tokyo" to "JP", "Asia/Seoul" to "KR", "Asia/Taipei" to "TW",
+        "Asia/Hong_Kong" to "HK", "Asia/Macau" to "MO", "Asia/Shanghai" to "CN",
+        "Asia/Chongqing" to "CN", "Asia/Harbin" to "CN", "Asia/Urumqi" to "CN",
+        "Asia/Manila" to "PH", "Asia/Jakarta" to "ID", "Asia/Pontianak" to "ID",
+        "Asia/Makassar" to "ID", "Asia/Ujung_Pandang" to "ID", "Asia/Jayapura" to "ID",
+        "Asia/Kuala_Lumpur" to "MY", "Asia/Kuching" to "MY", "Asia/Singapore" to "SG",
+        "Asia/Bangkok" to "TH", "Asia/Ho_Chi_Minh" to "VN", "Asia/Saigon" to "VN",
+        "Asia/Phnom_Penh" to "KH", "Asia/Vientiane" to "LA", "Asia/Yangon" to "MM",
+        "Asia/Rangoon" to "MM", "Asia/Brunei" to "BN",
+        "Australia/Sydney" to "AU", "Australia/Melbourne" to "AU", "Australia/Brisbane" to "AU",
+        "Australia/Perth" to "AU", "Australia/Adelaide" to "AU", "Australia/Hobart" to "AU",
+        "Australia/Darwin" to "AU", "Pacific/Auckland" to "NZ", "Pacific/Chatham" to "NZ",
+        "Pacific/Fiji" to "FJ", "Pacific/Port_Moresby" to "PG", "Pacific/Guam" to "GU",
+        "Pacific/Apia" to "WS", "Pacific/Tongatapu" to "TO"
+    )
+
+    fun resolveLocation(
         language: String,
         country: String,
         timeZoneId: String
-    ): Region {
+    ): ResolvedLocation {
         val lang = language.trim().lowercase(Locale.ROOT)
-        val ctry = country.trim().uppercase(Locale.ROOT)
+        val rawCtry = country.trim().uppercase(Locale.ROOT)
+        val validatedLocaleCountry = rawCtry.takeIf { ISO2.matches(it) }
         val tz = timeZoneId.trim()
 
+        val resolvedCountry = TIMEZONE_TO_COUNTRY[tz] ?: validatedLocaleCountry
+
+        val macro = resolveMacroRegion(lang, tz, resolvedCountry, validatedLocaleCountry)
+        return ResolvedLocation(countryCode = resolvedCountry, macroRegion = macro)
+    }
+
+    private fun resolveMacroRegion(
+        lang: String,
+        tz: String,
+        resolvedCountry: String?,
+        localeCountry: String?
+    ): Region {
         when {
             lang == "ja" -> return Region.JA
             lang == "ko" -> return Region.KO
@@ -164,30 +291,65 @@ object StarterPacks {
             tz in AR_TIMEZONES -> return Region.AR
         }
 
-        when {
-            ctry == "JP" -> return Region.JA
-            ctry == "KR" -> return Region.KO
-            ctry in ZH_COUNTRIES -> return Region.ZH
-            ctry in SEA_COUNTRIES -> return Region.SEA
-            ctry in SOUTH_ASIA_COUNTRIES -> return Region.SOUTH_ASIA
-            ctry in PT_COUNTRIES -> return Region.PT
-            ctry in ES_COUNTRIES -> return Region.ES
-            ctry in DE_COUNTRIES -> return Region.DE
-            ctry in FR_COUNTRIES -> return Region.FR
-            ctry in AR_COUNTRIES -> return Region.AR
+        val candidates = listOfNotNull(resolvedCountry, localeCountry).distinct()
+        for (ctry in candidates) {
+            when {
+                ctry == "JP" -> return Region.JA
+                ctry == "KR" -> return Region.KO
+                ctry in ZH_COUNTRIES -> return Region.ZH
+                ctry in SEA_COUNTRIES -> return Region.SEA
+                ctry in SOUTH_ASIA_COUNTRIES -> return Region.SOUTH_ASIA
+                ctry in PT_COUNTRIES -> return Region.PT
+                ctry in ES_COUNTRIES -> return Region.ES
+                ctry in DE_COUNTRIES -> return Region.DE
+                ctry in FR_COUNTRIES -> return Region.FR
+                ctry in AR_COUNTRIES -> return Region.AR
+                ctry in AF_COUNTRIES -> return Region.AF
+                ctry in LATAM_COUNTRIES -> return Region.LATAM
+                ctry in EU_COUNTRIES -> return Region.EU
+                ctry in OC_COUNTRIES -> return Region.OC
+            }
         }
 
         return Region.EN_GLOBAL
     }
 
-    fun resolveDeviceRegion(): Region {
+    fun resolveRegion(
+        language: String,
+        country: String,
+        timeZoneId: String
+    ): Region = resolveLocation(language, country, timeZoneId).macroRegion
+
+    fun resolveDeviceLocation(): ResolvedLocation {
         val locale = Locale.getDefault()
         val tz = TimeZone.getDefault().id
-        return resolveRegion(locale.language, locale.country, tz)
+        return resolveLocation(locale.language, locale.country, tz)
     }
+
+    fun resolveDeviceRegion(): Region = resolveDeviceLocation().macroRegion
 
     fun dTagsFor(region: Region): List<String> =
         listOf(Region.GLOBAL.dTag, region.dTag).distinct()
+
+    fun dTagsFor(location: ResolvedLocation, includeCountry: Boolean = true): List<String> =
+        listOfNotNull(
+            if (includeCountry) location.countryDTag else null,
+            location.macroRegion.dTag,
+            Region.GLOBAL.dTag
+        ).distinct()
+
+    fun regionLabelsFor(location: ResolvedLocation, includeCountry: Boolean = true): List<String> =
+        if (includeCountry) {
+            location.regionLabels
+        } else {
+            listOfNotNull(
+                location.macroRegion.dTag.removePrefix("starter-").takeIf { it != "global" },
+                "global"
+            ).distinct()
+        }
+
+    internal fun fallbackDTagsForPublicRelays(fetchedTags: Set<String>): List<String> =
+        if (Region.GLOBAL.dTag in fetchedTags) emptyList() else listOf(Region.GLOBAL.dTag)
 
     fun fallbackFor(region: Region): List<String> {
         val regional = FALLBACK_BY_REGION[region].orEmpty()
@@ -281,9 +443,24 @@ object StarterPacks {
     }
 
     fun mergePackLists(dTags: List<String>, packs: Map<String, List<String>>): List<String> {
+        fun validKeys(tag: String): List<String> =
+            packs[tag].orEmpty().map(::norm).filter { HEX64.matches(it) }.distinct()
+
+        val globalKeys = validKeys(Region.GLOBAL.dTag)
+        val firstLocalTag = dTags.firstOrNull { tag ->
+            tag != Region.GLOBAL.dTag && validKeys(tag).isNotEmpty()
+        }
+        val localKeys = firstLocalTag?.let(::validKeys).orEmpty()
+
         val merged = LinkedHashSet<String>()
-        for (tag in dTags) {
-            packs[tag]?.forEach { pk -> if (merged.size < MAX_PACK_ACCOUNTS) merged.add(pk) }
+        globalKeys.firstOrNull()?.let { merged.add(it) }
+        for (pk in localKeys) {
+            if (merged.size >= MAX_PACK_ACCOUNTS) break
+            merged.add(pk)
+        }
+        for (pk in globalKeys.drop(1)) {
+            if (merged.size >= MAX_PACK_ACCOUNTS) break
+            merged.add(pk)
         }
         return merged.toList()
     }
@@ -297,12 +474,18 @@ object StarterPacks {
     fun isCacheStale(cachedRegionTag: String?, cachedAtMs: Long, regionTag: String, nowMs: Long): Boolean =
         cachedRegionTag != regionTag || cachedAtMs <= 0L || nowMs < cachedAtMs || nowMs - cachedAtMs >= CACHE_TTL_MS
 
+    private fun isTorModeActive(context: Context?): Boolean =
+        RouteController.modeFlow.value == RouteMode.TOR ||
+            RouteController.statusFlow.value.mode == RouteMode.TOR ||
+            (context != null && RouteController.getMode(context.applicationContext) == RouteMode.TOR)
+
     fun isCacheStale(context: Context, nowMs: Long = System.currentTimeMillis()): Boolean = try {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val includeCountry = !isTorModeActive(context)
         isCacheStale(
             prefs.getString(KEY_CACHED_REGION, null),
             prefs.getLong(KEY_CACHED_AT_MS, 0L),
-            resolveDeviceRegion().dTag,
+            resolveDeviceLocation().cacheKey(includeCountry),
             nowMs
         )
     } catch (_: Exception) {
@@ -325,18 +508,18 @@ object StarterPacks {
     private fun norm(key: String): String = key.trim().lowercase(Locale.ROOT)
 
     fun currentStarterFollows(context: Context? = null): List<String> {
-        val region = resolveDeviceRegion()
+        val location = resolveDeviceLocation()
         if (context != null) {
-            val cached = loadCached(context, region)
+            val cached = loadCached(context, location, includeCountry = !isTorModeActive(context))
             if (cached.isNotEmpty()) return cached
         }
-        return fallbackFor(region)
+        return fallbackFor(location.macroRegion)
     }
 
-    private fun loadCached(context: Context, region: Region): List<String> {
+    private fun loadCached(context: Context, location: ResolvedLocation, includeCountry: Boolean = true): List<String> {
         return try {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            if (prefs.getString(KEY_CACHED_REGION, null) != region.dTag) return emptyList()
+            if (prefs.getString(KEY_CACHED_REGION, null) != location.cacheKey(includeCountry)) return emptyList()
             val raw = prefs.getString(KEY_CACHED_PUBKEYS, null).orEmpty()
             if (raw.isBlank()) return emptyList()
             raw.split(',')
@@ -349,11 +532,21 @@ object StarterPacks {
         }
     }
 
-    private fun saveCached(context: Context, region: Region, pubkeys: List<String>) {
+    fun clearCache(context: Context): Boolean = try {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .clear()
+            .commit()
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun saveCached(context: Context, location: ResolvedLocation, pubkeys: List<String>, includeCountry: Boolean = true) {
         try {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             prefs.edit()
-                .putString(KEY_CACHED_REGION, region.dTag)
+                .putString(KEY_CACHED_REGION, location.cacheKey(includeCountry))
                 .putString(KEY_CACHED_PUBKEYS, pubkeys.joinToString(","))
                 .putLong(KEY_CACHED_AT_MS, System.currentTimeMillis())
                 .apply()
@@ -374,23 +567,26 @@ object StarterPacks {
         val ordered = packRelayOrder(relays)
 
         val app = context.applicationContext
-        val region = resolveDeviceRegion()
-        val dTags = dTagsFor(region)
+        val location = resolveDeviceLocation()
+        val includeCountry = !isTorModeActive(app)
+        val dTags = dTagsFor(location, includeCountry = includeCountry)
         val curatorSet = curators.toSet()
 
-        val filter = NostrFilter.Builder()
-            .authors(*curators.toTypedArray())
-            .kinds(NostrKind.FOLLOW_PACK)
-            .tag("d", *dTags.toTypedArray())
-            .limit(10)
-            .build()
+        fun buildFilter(tags: List<String>): NostrFilter =
+            NostrFilter.Builder()
+                .authors(*curators.toTypedArray())
+                .kinds(NostrKind.FOLLOW_PACK)
+                .tag("d", *tags.toTypedArray())
+                .limit(10)
+                .build()
 
         val bestByTag = ConcurrentHashMap<String, ParsedPack>()
         val relayManager = RelayPool.getInstance(app)
         val startedAt = System.currentTimeMillis()
 
-        suspend fun ask(targets: List<String>, waitMs: Long, giveUpWhenDisconnected: Boolean) {
-            if (targets.isEmpty() || waitMs <= 0L) return
+        suspend fun ask(targets: List<String>, queryTags: List<String>, waitMs: Long, giveUpWhenDisconnected: Boolean) {
+            if (targets.isEmpty() || queryTags.isEmpty() || waitMs <= 0L) return
+            val filter = buildFilter(queryTags)
             val eoseRelays = ConcurrentHashMap.newKeySet<String>()
             val subId = relayManager.subscribe(
                 filter = filter,
@@ -404,7 +600,7 @@ object StarterPacks {
                         ev.isValidSignature()
                     ) {
                         val parsed = parseFollowPack(ev) ?: return@subscribe
-                        if (parsed.dTag in dTags) {
+                        if (parsed.dTag in queryTags) {
                             bestByTag.compute(parsed.dTag) { _, cur ->
                                 if (cur == null ||
                                     parsed.createdAt > cur.createdAt ||
@@ -424,7 +620,7 @@ object StarterPacks {
                 while (waited < waitMs) {
                     delay(150)
                     waited += 150
-                    if (dTags.all { bestByTag.containsKey(it) } && eoseRelays.isNotEmpty()) break
+                    if (queryTags.all { bestByTag.containsKey(it) } && eoseRelays.isNotEmpty()) break
                     if (eoseRelays.isNotEmpty() && giveUpWhenDisconnected) break
                     if (giveUpWhenDisconnected && waited >= 600 &&
                         relayManager.relays.value.none { it.url.trimEnd('/') in targets.map { t -> t.trimEnd('/') } && it.isConnected }
@@ -435,16 +631,17 @@ object StarterPacks {
             }
         }
 
-        ask(ordered.take(1), minOf(PACK_RELAY_FIRST_MS, timeoutMs), giveUpWhenDisconnected = true)
-        if (!dTags.all { bestByTag.containsKey(it) }) {
+        ask(ordered.take(1), dTags, minOf(PACK_RELAY_FIRST_MS, timeoutMs), giveUpWhenDisconnected = true)
+        val fallbackTags = fallbackDTagsForPublicRelays(bestByTag.keys.toSet())
+        if (fallbackTags.isNotEmpty()) {
             val left = timeoutMs - (System.currentTimeMillis() - startedAt)
-            ask(ordered.drop(1), left, giveUpWhenDisconnected = false)
+            ask(ordered.drop(1), fallbackTags, left, giveUpWhenDisconnected = false)
         }
 
         if (bestByTag.isEmpty()) return null
         val result = mergePackLists(dTags, bestByTag.mapValues { it.value.pubkeys })
         if (result.isNotEmpty()) {
-            saveCached(app, region, result)
+            saveCached(app, location, result, includeCountry = includeCountry)
         }
         return result.ifEmpty { null }
     }

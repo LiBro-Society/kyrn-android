@@ -298,4 +298,94 @@ class FeedRelaySelectionTest {
         )
         assertEquals(1_750_000_000L - 6L * 3600L, FeedNetwork.feedPullSinceTimestamp(context))
     }
+
+    @Test
+    fun `read tracker waits for author write relays even after pool relays send EOSE`() = runTest {
+        val tracker = FeedNetwork.ReadDoneTracker(
+            eoseQuorum = 2,
+            requiredRelays = listOf("wss://relay.primal.net/", "wss://relay.snort.social/"),
+            minRequiredEose = 2
+        )
+        val waiter = async { tracker.awaitDone(FeedNetwork.READ_DONE_TIMEOUT_MS) }
+
+        launch {
+            delay(50L)
+            tracker.onEose("wss://relay.kyrn.app")
+            delay(50L)
+            tracker.onEose("wss://relay.damus.io")
+            delay(100L)
+            tracker.onEose("wss://nos.lol")
+            delay(200L)
+            tracker.onEose("wss://relay.primal.net")
+            delay(150L)
+            tracker.onEose("wss://relay.snort.social")
+        }
+
+        advanceTimeBy(399L)
+        runCurrent()
+        assertFalse("pool EOSEs must not cut off author write relays", waiter.isCompleted)
+
+        advanceTimeBy(1L)
+        runCurrent()
+        assertFalse("must wait for second required author write relay", waiter.isCompleted)
+
+        advanceTimeBy(150L)
+        runCurrent()
+        assertTrue(waiter.isCompleted)
+        assertTrue(waiter.await())
+        assertEquals(550L, testScheduler.currentTime)
+    }
+
+    @Test
+    fun `own posts survive global 400-post cache eviction`() {
+        assertTrue(FeedAccount.createNew(context))
+        val ownPub = FeedAccount.state.value.publicKeyHex!!
+        val (_, otherPub) = NostrKeyCrypto.generateKeyPair()
+
+        val ownNote = NostrEvent(
+            id = "a".repeat(64),
+            pubkey = ownPub,
+            createdAt = 1_700_000_000,
+            kind = NostrKind.TEXT_NOTE,
+            tags = emptyList(),
+            content = "my own pinned release announcement",
+            sig = "0".repeat(128)
+        )
+        db.putPost(
+            FeedPost(
+                id = ownNote.id,
+                pubkey = ownPub,
+                createdAt = ownNote.createdAt,
+                text = ownNote.content
+            ),
+            ownNote
+        )
+
+        for (i in 1..405) {
+            val id = i.toString(16).padStart(64, 'b')
+            val note = NostrEvent(
+                id = id,
+                pubkey = otherPub,
+                createdAt = 1_750_000_000 + i,
+                kind = NostrKind.TEXT_NOTE,
+                tags = emptyList(),
+                content = "other post $i",
+                sig = "0".repeat(128)
+            )
+            db.putPost(
+                FeedPost(
+                    id = note.id,
+                    pubkey = otherPub,
+                    createdAt = note.createdAt,
+                    text = note.content
+                ),
+                note
+            )
+        }
+
+        val ownPosts = db.getPostsByAuthor(ownPub)
+        assertTrue("own post must survive global cache pruning", ownPosts.any { it.id == ownNote.id })
+        val otherPosts = db.getPostsByAuthor(otherPub, limit = 500)
+        assertTrue("global cache pruning should cap other posts around 400", otherPosts.size <= 400)
+    }
 }

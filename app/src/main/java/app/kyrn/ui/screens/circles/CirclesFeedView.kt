@@ -53,16 +53,22 @@ import androidx.compose.ui.unit.dp
 import app.kyrn.R
 import app.kyrn.circles.CircleProtocol
 import app.kyrn.shell.AppTheme
+import app.kyrn.shell.NearbyRadioState
 import app.kyrn.ui.kit.AppIcon
 import app.kyrn.ui.kit.AppSwitch
 import app.kyrn.ui.kit.IconButton48
 import app.kyrn.ui.kit.PrimaryButton
 import app.kyrn.ui.kit.SheetHost
 import app.kyrn.ui.kit.icons.AppIcons
+import app.kyrn.ui.screens.common.ComposerVideoPreview
+import app.kyrn.ui.screens.common.MediaStatusBar
+import app.kyrn.ui.screens.common.OfflineRadioStrip
 import app.kyrn.ui.screens.common.RemoteImage
 import app.kyrn.ui.screens.post.AuthorAvatar
 import app.kyrn.ui.screens.post.LinkifiedPostText
 import app.kyrn.ui.screens.post.PostPictures
+import app.kyrn.ui.screens.post.PostVideo
+import app.kyrn.ui.screens.post.VideoUi
 
 data class CircleChipUi(
     val circleId: String,
@@ -99,6 +105,7 @@ data class CirclePostUi(
     val avatarUrl: String? = null,
     val pictures: List<String> = emptyList(),
     val picturesHidden: Boolean = false,
+    val video: VideoUi? = null,
     val replyCount: Int = 0
 )
 
@@ -117,7 +124,15 @@ data class CirclesFeedUiState(
     val quickPostExpanded: Boolean = false,
     val quickPostText: String = "",
     val quickPostPhotos: List<String> = emptyList(),
-    val quickPostSending: Boolean = false
+    val quickPostHasVideo: Boolean = false,
+    val quickPostVideoThumb: String? = null,
+    val quickPostVideoDuration: String? = null,
+    val quickPostStatusLabel: String? = null,
+    val quickPostStatusProgress: Float? = null,
+    val quickPostCanCancelSend: Boolean = false,
+    val quickPostMaxChars: Int = CircleProtocol.MAX_CONTENT_CHARS,
+    val quickPostSending: Boolean = false,
+    val offlineRadioState: NearbyRadioState = NearbyRadioState.READY
 )
 
 data class CirclesFeedActions(
@@ -126,18 +141,22 @@ data class CirclesFeedActions(
     val onOpenPost: (postId: String) -> Unit = {},
     val onOpenAuthor: (pubkey: String) -> Unit = {},
     val onLoadPictures: (postId: String) -> Unit = {},
+    val onPlayVideo: (url: String, posterUrl: String?) -> Unit = { _, _ -> },
     val onQuickPostExpand: () -> Unit = {},
     val onQuickPostCollapse: () -> Unit = {},
+    val onQuickPostCancelSend: () -> Unit = {},
     val onQuickPostTextChange: (String) -> Unit = {},
     val onQuickPostAddPhoto: () -> Unit = {},
     val onQuickPostRemovePhoto: (String) -> Unit = {},
+    val onQuickPostRemoveVideo: () -> Unit = {},
     val onQuickPostSend: () -> Unit = {},
     val onAcceptInvite: (circleId: String) -> Unit = {},
     val onDeleteInvite: (circleId: String) -> Unit = {},
     val onRenameCircle: (circleId: String, newName: String) -> Unit = { _, _ -> },
     val onToggleMuted: (circleId: String, muted: Boolean) -> Unit = { _, _ -> },
     val onLeaveCircle: (circleId: String) -> Unit = {},
-    val onDeletePost: (postId: String) -> Unit = {}
+    val onDeletePost: (postId: String) -> Unit = {},
+    val onFixRadio: () -> Unit = {}
 )
 
 @Composable
@@ -197,6 +216,14 @@ fun CirclesFeedView(
 
                 HorizontalDivider(thickness = 1.dp, color = c.line)
 
+                if (state.offlineRadioState.isUnavailableForOffline) {
+                    OfflineRadioStrip(
+                        radioState = state.offlineRadioState,
+                        onFix = on.onFixRadio,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    )
+                }
+
                 LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
                     item(key = "quick-post-bar", contentType = "quick-post-bar") {
                         QuickPostBar(
@@ -207,12 +234,21 @@ fun CirclesFeedView(
                             expanded = state.quickPostExpanded,
                             text = state.quickPostText,
                             photos = state.quickPostPhotos,
+                            hasVideo = state.quickPostHasVideo,
+                            videoThumb = state.quickPostVideoThumb,
+                            videoDuration = state.quickPostVideoDuration,
+                            statusLabel = state.quickPostStatusLabel,
+                            statusProgress = state.quickPostStatusProgress,
+                            canCancelSend = state.quickPostCanCancelSend,
+                            maxChars = state.quickPostMaxChars,
                             sending = state.quickPostSending,
                             onExpand = on.onQuickPostExpand,
                             onCollapse = on.onQuickPostCollapse,
+                            onCancelSend = on.onQuickPostCancelSend,
                             onTextChange = on.onQuickPostTextChange,
                             onAddPhoto = on.onQuickPostAddPhoto,
                             onRemovePhoto = on.onQuickPostRemovePhoto,
+                            onRemoveVideo = on.onQuickPostRemoveVideo,
                             onSend = on.onQuickPostSend
                         )
                         HorizontalDivider(thickness = 1.dp, color = c.line)
@@ -242,6 +278,7 @@ fun CirclesFeedView(
                                 onOpenThread = { on.onOpenPost(post.id) },
                                 onOpenAuthor = { on.onOpenAuthor(post.pubkey) },
                                 onLoadPictures = { on.onLoadPictures(post.id) },
+                                onPlayVideo = { url, poster -> on.onPlayVideo(url, poster) },
                                 onDelete = { confirmDeletePostId = post.id }
                             )
                             HorizontalDivider(thickness = 1.dp, color = c.line)
@@ -616,12 +653,21 @@ private fun QuickPostBar(
     expanded: Boolean,
     text: String,
     photos: List<String>,
+    hasVideo: Boolean,
+    videoThumb: String?,
+    videoDuration: String?,
+    statusLabel: String?,
+    statusProgress: Float?,
+    canCancelSend: Boolean,
+    maxChars: Int,
     sending: Boolean,
     onExpand: () -> Unit,
     onCollapse: () -> Unit,
+    onCancelSend: () -> Unit,
     onTextChange: (String) -> Unit,
     onAddPhoto: () -> Unit,
     onRemovePhoto: (String) -> Unit,
+    onRemoveVideo: () -> Unit,
     onSend: () -> Unit
 ) {
     val c = AppTheme.colors
@@ -662,7 +708,7 @@ private fun QuickPostBar(
             }
         }
     } else {
-        val canSend = !sending && (text.isNotBlank() || photos.isNotEmpty())
+        val canSend = !sending && (text.isNotBlank() || photos.isNotEmpty() || hasVideo)
         Column(
             Modifier
                 .fillMaxWidth()
@@ -740,6 +786,25 @@ private fun QuickPostBar(
                 }
             }
 
+            if (hasVideo) {
+                ComposerVideoPreview(
+                    thumbnailUri = videoThumb,
+                    duration = videoDuration,
+                    onRemove = onRemoveVideo,
+                    width = 112.dp,
+                    height = 72.dp,
+                    enabled = !sending
+                )
+            }
+            if (sending && !statusLabel.isNullOrBlank()) {
+                MediaStatusBar(
+                    label = statusLabel,
+                    progress = statusProgress,
+                    canCancel = canCancelSend,
+                    onCancel = onCancelSend
+                )
+            }
+
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -748,14 +813,14 @@ private fun QuickPostBar(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton48(
                         icon = AppIcons.Image,
-                        contentDescription = stringResource(R.string.l1_add_photo),
+                        contentDescription = stringResource(R.string.l1_add_media),
                         onClick = onAddPhoto,
                         tint = c.accent,
                         iconSize = 20.dp,
                         enabled = !sending
                     )
                     Text(
-                        text = "${text.length}/${CircleProtocol.MAX_CONTENT_CHARS}",
+                        text = "${text.length}/$maxChars",
                         style = AppTheme.type.micro,
                         color = c.muted
                     )
@@ -823,6 +888,7 @@ private fun CirclePostCard(
     onOpenThread: () -> Unit,
     onOpenAuthor: () -> Unit,
     onLoadPictures: () -> Unit,
+    onPlayVideo: (url: String, posterUrl: String?) -> Unit,
     onDelete: () -> Unit
 ) {
     val c = AppTheme.colors
@@ -897,6 +963,14 @@ private fun CirclePostCard(
                     hidden = post.picturesHidden,
                     onOpen = {},
                     onLoad = onLoadPictures,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
+            post.video?.let { video ->
+                PostVideo(
+                    video = video,
+                    onPlay = { video.videoUrl?.let { url -> onPlayVideo(url, video.thumbnailUrl) } },
+                    onLongClick = onDelete,
                     modifier = Modifier.padding(top = 8.dp)
                 )
             }

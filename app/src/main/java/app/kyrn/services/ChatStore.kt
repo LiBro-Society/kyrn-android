@@ -33,6 +33,12 @@ import java.security.KeyStore
 import java.security.SecureRandom
 import java.util.Date
 
+enum class MessageInsertStatus {
+    INSERTED,
+    ALREADY_EXISTS,
+    FAILED
+}
+
 sealed interface ConversationStoreState {
     data object Loading : ConversationStoreState
     data object Ready : ConversationStoreState
@@ -577,6 +583,117 @@ class ChatStore internal constructor(
         }
     }
 
+    fun insertMessageIfAbsent(
+        conversationId: String,
+        message: ChatMessage,
+        arrivalSeq: Long,
+        receivedAtMs: Long = System.currentTimeMillis(),
+        isRead: Boolean = false,
+        displayName: String? = null,
+        incrementUnread: Boolean = false,
+        owner: String = ownerKey(),
+        onInserted: () -> Unit = {}
+    ): MessageInsertStatus = synchronized(lock) {
+        if (conversationId.isBlank() || message.id.isBlank()) return@synchronized MessageInsertStatus.FAILED
+        try {
+            val db = requireDbLocked()
+            val plaintext = serializeMessage(message)
+            val ct = cipher.encrypt(plaintext, buildRowAad(owner, conversationId, message.id))
+            db.beginTransaction()
+            try {
+                if (isMessageDeletedLocked(db, owner, message.id)) {
+                    return@synchronized MessageInsertStatus.ALREADY_EXISTS
+                }
+                val cv = ContentValues().apply {
+                    put("owner_pubkey", owner)
+                    put("conversation_id", conversationId)
+                    put("message_id", message.id)
+                    put("payload_ciphertext", ct)
+                    put("arrival_seq", arrivalSeq)
+                    put("received_at_ms", receivedAtMs)
+                    put("is_read", if (isRead) 1 else 0)
+                }
+                val rowId = db.insertWithOnConflict("chat_messages", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+                if (rowId == -1L) {
+                    return@synchronized MessageInsertStatus.ALREADY_EXISTS
+                }
+
+                val existingUnread = db.rawQuery(
+                    "SELECT unread_count FROM chat_conversations WHERE owner_pubkey = ? AND conversation_id = ? LIMIT 1",
+                    arrayOf(owner, conversationId)
+                ).use { c -> if (c.moveToFirst()) c.getInt(0).coerceAtLeast(0) else null }
+
+                val nextUnread = when {
+                    incrementUnread -> (existingUnread ?: 0) + 1
+                    existingUnread != null -> existingUnread
+                    else -> 0
+                }
+                val meta = ContentValues().apply {
+                    put("owner_pubkey", owner)
+                    put("conversation_id", conversationId)
+                    if (!displayName.isNullOrBlank()) put("display_name", displayName)
+                    put("unread_count", nextUnread)
+                    put("updated_at_ms", receivedAtMs)
+                }
+                if (existingUnread != null) {
+                    db.update(
+                        "chat_conversations",
+                        meta,
+                        "owner_pubkey = ? AND conversation_id = ?",
+                        arrayOf(owner, conversationId)
+                    )
+                } else {
+                    db.insertWithOnConflict("chat_conversations", null, meta, SQLiteDatabase.CONFLICT_REPLACE)
+                }
+
+                evictOverflowLocked(db, owner, conversationId)
+                db.setTransactionSuccessful()
+                onInserted()
+                _storeState.value = ConversationStoreState.Ready
+                MessageInsertStatus.INSERTED
+            } finally {
+                db.endTransaction()
+            }
+        } catch (e: SQLiteDatabaseCorruptException) {
+            corrupt = true
+            _storeState.value = ConversationStoreState.Error("Chat database corrupted")
+            MessageInsertStatus.FAILED
+        } catch (e: Exception) {
+            Log.e(TAG, "insertMessageIfAbsent failed: ${e.javaClass.simpleName}")
+            MessageInsertStatus.FAILED
+        }
+    }
+
+    private fun evictOverflowLocked(db: SQLiteDatabase, owner: String, conversationId: String) {
+        db.execSQL(
+            """
+            DELETE FROM chat_messages
+            WHERE owner_pubkey = ? AND conversation_id = ?
+              AND message_id NOT IN (
+                SELECT message_id FROM chat_messages
+                WHERE owner_pubkey = ? AND conversation_id = ?
+                ORDER BY arrival_seq DESC, received_at_ms DESC
+                LIMIT $MAX_MESSAGES_PER_CONVERSATION
+              )
+            """.trimIndent(),
+            arrayOf(owner, conversationId, owner, conversationId)
+        )
+
+        db.execSQL(
+            """
+            DELETE FROM chat_messages
+            WHERE owner_pubkey = ?
+              AND rowid NOT IN (
+                SELECT rowid FROM chat_messages
+                WHERE owner_pubkey = ?
+                ORDER BY arrival_seq DESC, received_at_ms DESC
+                LIMIT $MAX_TOTAL_MESSAGES
+              )
+            """.trimIndent(),
+            arrayOf(owner, owner)
+        )
+    }
+
     fun upsertMessage(
         conversationId: String,
         message: ChatMessage,
@@ -756,25 +873,84 @@ class ChatStore internal constructor(
         owner: String = ownerKey(),
         shouldContinue: () -> Boolean = { true }
     ): Boolean = synchronized(lock) {
-        if (!shouldContinue()) return@synchronized false
+        if (!shouldContinue() || conversationId.isBlank()) return@synchronized false
         try {
             val db = requireDbLocked()
-            val cv = ContentValues().apply {
-                put("owner_pubkey", owner)
-                put("conversation_id", conversationId)
-                put("unread_count", count.coerceAtLeast(0))
-                put("updated_at_ms", System.currentTimeMillis())
+            val clamped = count.coerceAtLeast(0)
+            db.beginTransaction()
+            try {
+                val cv = ContentValues().apply {
+                    put("owner_pubkey", owner)
+                    put("conversation_id", conversationId)
+                    put("unread_count", clamped)
+                    put("updated_at_ms", System.currentTimeMillis())
+                }
+                val updated = db.update(
+                    "chat_conversations",
+                    cv,
+                    "owner_pubkey = ? AND conversation_id = ?",
+                    arrayOf(owner, conversationId)
+                )
+                if (updated == 0) {
+                    db.insertWithOnConflict("chat_conversations", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                }
+                if (clamped == 0) {
+                    val readCv = ContentValues().apply { put("is_read", 1) }
+                    db.update(
+                        "chat_messages",
+                        readCv,
+                        "owner_pubkey = ? AND conversation_id = ? AND is_read = 0",
+                        arrayOf(owner, conversationId)
+                    )
+                }
+                db.setTransactionSuccessful()
+                true
+            } finally {
+                db.endTransaction()
             }
-            val updated = db.update(
-                "chat_conversations",
-                cv,
-                "owner_pubkey = ? AND conversation_id = ?",
-                arrayOf(owner, conversationId)
-            )
-            if (updated == 0) {
-                db.insertWithOnConflict("chat_conversations", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun deleteConversations(
+        conversationIds: Collection<String>,
+        owner: String = ownerKey(),
+        shouldContinue: () -> Boolean = { true }
+    ): Boolean = synchronized(lock) {
+        if (!shouldContinue()) return@synchronized false
+        val ids = conversationIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (ids.isEmpty()) return@synchronized true
+        try {
+            val db = requireDbLocked()
+            val nowMs = System.currentTimeMillis()
+            val placeholders = ids.joinToString(",") { "?" }
+            db.beginTransaction()
+            try {
+                val tombstoneArgs = Array<Any>(ids.size + 2) { idx ->
+                    when (idx) {
+                        0 -> nowMs
+                        1 -> owner
+                        else -> ids[idx - 2]
+                    }
+                }
+                db.execSQL(
+                    """
+                    INSERT OR REPLACE INTO chat_deleted_messages (owner_pubkey, message_id, deleted_at_ms)
+                    SELECT owner_pubkey, message_id, ? FROM chat_messages
+                    WHERE owner_pubkey = ? AND conversation_id IN ($placeholders)
+                    """.trimIndent(),
+                    tombstoneArgs
+                )
+                pruneDeletedTombstonesLocked(db, owner)
+                val delArgs = (listOf(owner) + ids).toTypedArray()
+                db.delete("chat_messages", "owner_pubkey = ? AND conversation_id IN ($placeholders)", delArgs)
+                db.delete("chat_conversations", "owner_pubkey = ? AND conversation_id IN ($placeholders)", delArgs)
+                db.setTransactionSuccessful()
+                true
+            } finally {
+                db.endTransaction()
             }
-            true
         } catch (_: Exception) {
             false
         }
@@ -784,26 +960,45 @@ class ChatStore internal constructor(
         conversationId: String,
         owner: String = ownerKey(),
         shouldContinue: () -> Boolean = { true }
+    ): Boolean = deleteConversations(listOf(conversationId), owner = owner, shouldContinue = shouldContinue)
+
+    fun deleteMessageAcrossAliases(
+        conversationIds: Collection<String>,
+        messageId: String,
+        owner: String = ownerKey(),
+        shouldContinue: () -> Boolean = { true }
     ): Boolean = synchronized(lock) {
-        if (!shouldContinue()) return@synchronized false
+        if (!shouldContinue() || messageId.isBlank()) return@synchronized false
+        val ids = conversationIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         try {
             val db = requireDbLocked()
             val nowMs = System.currentTimeMillis()
             db.beginTransaction()
             try {
-                db.execSQL(
-                    """
-                    INSERT OR REPLACE INTO chat_deleted_messages (owner_pubkey, message_id, deleted_at_ms)
-                    SELECT owner_pubkey, message_id, ? FROM chat_messages
-                    WHERE owner_pubkey = ? AND conversation_id = ?
-                    """.trimIndent(),
-                    arrayOf<Any>(nowMs, owner, conversationId)
-                )
+                val deleted = if (ids.isNotEmpty()) {
+                    val placeholders = ids.joinToString(",") { "?" }
+                    val args = (listOf(owner, messageId) + ids).toTypedArray()
+                    db.delete(
+                        "chat_messages",
+                        "owner_pubkey = ? AND message_id = ? AND conversation_id IN ($placeholders)",
+                        args
+                    ) > 0
+                } else {
+                    db.delete(
+                        "chat_messages",
+                        "owner_pubkey = ? AND message_id = ?",
+                        arrayOf(owner, messageId)
+                    ) > 0
+                }
+                val tombstone = ContentValues().apply {
+                    put("owner_pubkey", owner)
+                    put("message_id", messageId)
+                    put("deleted_at_ms", nowMs)
+                }
+                db.insertWithOnConflict("chat_deleted_messages", null, tombstone, SQLiteDatabase.CONFLICT_REPLACE)
                 pruneDeletedTombstonesLocked(db, owner)
-                db.delete("chat_messages", "owner_pubkey = ? AND conversation_id = ?", arrayOf(owner, conversationId))
-                db.delete("chat_conversations", "owner_pubkey = ? AND conversation_id = ?", arrayOf(owner, conversationId))
                 db.setTransactionSuccessful()
-                true
+                deleted
             } finally {
                 db.endTransaction()
             }
@@ -881,7 +1076,7 @@ class ChatStore internal constructor(
                         put("payload_ciphertext", ct)
                         put("arrival_seq", arrivalSeqs[msg.id] ?: 0L)
                         put("received_at_ms", nowMs)
-                        put("is_read", 0)
+                        put("is_read", if (unreadCount == 0) 1 else 0)
                     }
                     db.insertWithOnConflict("chat_messages", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
                 }
@@ -901,6 +1096,36 @@ class ChatStore internal constructor(
                 if (updated == 0) {
                     db.insertWithOnConflict("chat_conversations", null, meta, SQLiteDatabase.CONFLICT_REPLACE)
                 }
+                db.setTransactionSuccessful()
+                true
+            } finally {
+                db.endTransaction()
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun recordDeletedTombstones(
+        messageIds: Collection<String>,
+        owner: String = ownerKey()
+    ): Boolean = synchronized(lock) {
+        val ids = messageIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (ids.isEmpty() || owner.isBlank()) return@synchronized true
+        try {
+            val db = requireDbLocked()
+            val nowMs = System.currentTimeMillis()
+            db.beginTransaction()
+            try {
+                for (id in ids) {
+                    val cv = ContentValues().apply {
+                        put("owner_pubkey", owner)
+                        put("message_id", id)
+                        put("deleted_at_ms", nowMs)
+                    }
+                    db.insertWithOnConflict("chat_deleted_messages", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                }
+                pruneDeletedTombstonesLocked(db, owner)
                 db.setTransactionSuccessful()
                 true
             } finally {
@@ -976,6 +1201,48 @@ class ChatStore internal constructor(
                 """.trimIndent(),
                 arrayOf<Any>(owner, excess)
             )
+        }
+    }
+
+    fun clearOtherOwners(preserveOwnerPubkey: String): Boolean = synchronized(lock) {
+        val normPreserve = preserveOwnerPubkey.trim().lowercase()
+        if (normPreserve.isEmpty()) return@synchronized wipe()
+        val dbFile = appContext.getDatabasePath(databaseName)
+        if (!dbFile.exists()) return@synchronized wipe()
+        val remainingRows = try {
+            val db = requireDbLocked()
+            db.beginTransaction()
+            try {
+                db.delete("chat_messages", "owner_pubkey != ?", arrayOf(normPreserve))
+                db.delete("chat_conversations", "owner_pubkey != ?", arrayOf(normPreserve))
+                db.delete("chat_deleted_messages", "owner_pubkey != ?", arrayOf(normPreserve))
+                val msgCount = db.rawQuery(
+                    "SELECT COUNT(*) FROM chat_messages WHERE owner_pubkey = ?",
+                    arrayOf(normPreserve)
+                ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+                val convCount = db.rawQuery(
+                    "SELECT COUNT(*) FROM chat_conversations WHERE owner_pubkey = ?",
+                    arrayOf(normPreserve)
+                ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+                val tombCount = db.rawQuery(
+                    "SELECT COUNT(*) FROM chat_deleted_messages WHERE owner_pubkey = ?",
+                    arrayOf(normPreserve)
+                ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+                db.setTransactionSuccessful()
+                msgCount + convCount + tombCount
+            } finally {
+                db.endTransaction()
+            }
+        } catch (_: Exception) {
+            return@synchronized wipe()
+        }
+        if (remainingRows <= 0) {
+            wipe()
+        } else {
+            runCatching {
+                requireDbLocked().rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
+            }
+            true
         }
     }
 

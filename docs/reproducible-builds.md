@@ -75,6 +75,8 @@ The output contains:
 - `SBOM.cdx.json`
 - `SHA256SUMS.unsigned`
 
+Published releases rename these to `KYRN_BUILDINFO.json`, `KYRN_SBOM.cdx.json`, and `KYRN_SHA256SUMS.unsigned`, and add `KYRN_SHA256SUMS` for the signed files.
+
 The output directory must not already contain files. The script rejects a dirty
 checkout so the commit in `BUILDINFO.json` identifies all source inputs.
 

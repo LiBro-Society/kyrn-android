@@ -434,12 +434,16 @@ class GatewayService internal constructor(
                     targetPeerId = targetPeerId
                 )
             } else {
+                val downlinkTtlSec =
+                    ((GatewayDownlinkController.Limits.FEED_PULL_RESPONSE_WINDOW_MS / 1_000L) - 30L)
+                        .coerceAtLeast(60L)
                 LinkEnvelope.fromNearbyEventJson(
                     json = ev.toJsonString(),
                     authorPubkeyHex = ev.pubkey,
                     createdAtSec = nowSec,
                     isBoardPost = ev.tags.any { it.size >= 2 && it[0] == "t" && it[1] == LinkEnvelope.BOARD_TAG_VALUE },
-                    isDeletion = ev.kind == NostrKind.DELETION
+                    isDeletion = ev.kind == NostrKind.DELETION,
+                    ttlSec = downlinkTtlSec
                 ).withRouting(targetPeerId = targetPeerId)
             }
             enqueueRelayEnvelope(env)
@@ -945,7 +949,7 @@ class GatewayService internal constructor(
                     }
                 } else {
                     val consumedByDownlink = downlink.handleIncomingFeedNoteEnvelope(ev, fromPeerId)
-                    if (consumedByDownlink) {
+                    if (consumedByDownlink || accepted.envelope.noReGossip) {
                         linkController?.envelopeQueue?.markNoReGossip(accepted.envelope.envIdHex)
                     } else if (!wasDownlinkEventSeen(ev.id)) {
                         NearbyFeedService.tryGetShared()?.onEnvelopeEvent(ev)
@@ -2074,13 +2078,16 @@ class GatewayService internal constructor(
             if (jsonBytes.isEmpty() || jsonBytes.size > Limits.MAX_EVENT_JSON_BYTES) continue
             val env = when (ev.kind) {
                 NostrKind.GIFT_WRAP -> LinkEnvelope.fromGiftWrapJson(json, nowSec)
-                NostrKind.TEXT_NOTE, NostrKind.DELETION -> LinkEnvelope.fromNearbyEventJson(
-                    json = json,
-                    authorPubkeyHex = ev.pubkey,
-                    createdAtSec = nowSec,
-                    isBoardPost = ev.tags.any { it.size >= 2 && it[0] == "t" && it[1] == LinkEnvelope.BOARD_TAG_VALUE },
-                    isDeletion = ev.kind == NostrKind.DELETION
-                )
+                NostrKind.TEXT_NOTE, NostrKind.DELETION -> {
+                    val eventTs = minOf(ev.createdAt.toLong().coerceAtLeast(0L), nowSec)
+                    LinkEnvelope.fromNearbyEventJson(
+                        json = json,
+                        authorPubkeyHex = ev.pubkey,
+                        createdAtSec = eventTs,
+                        isBoardPost = ev.tags.any { it.size >= 2 && it[0] == "t" && it[1] == LinkEnvelope.BOARD_TAG_VALUE },
+                        isDeletion = ev.kind == NostrKind.DELETION
+                    )
+                }
                 else -> continue
             }
 

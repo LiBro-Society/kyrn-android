@@ -15,10 +15,6 @@ import java.io.IOException
 import java.io.InputStream
 import java.security.SecureRandom
 
-/**
- * Clean-room EXIF-safe image downscaling and chat media cleanup helper (pure MPL-2.0).
- * Replaces upstream `FileUtils` and `ImageUtils`.
- */
 object MediaHelper {
     const val MAX_MESH_IMAGE_BYTES = KyrnConstants.Media.MAX_MESH_IMAGE_BYTES
     const val MAX_MESH_INPUT_BYTES = KyrnConstants.Media.MAX_MESH_INPUT_BYTES

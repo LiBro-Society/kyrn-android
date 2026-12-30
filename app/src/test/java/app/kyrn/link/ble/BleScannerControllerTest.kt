@@ -70,6 +70,37 @@ class BleScannerControllerTest {
     }
 
     @Test
+    fun inboundZeroNewSyncCoolsDownDeviceAndResetsTieBreaker() {
+        var now = 1_000L
+        val lowId = byteArrayOf(0x10, 0, 0, 0, 0, 0, 0, 0)
+        val highId = byteArrayOf(0xF0.toByte(), 0, 0, 0, 0, 0, 0, 0)
+        val remoteHigh = BeaconPayload(0x00A1, highId)
+        val policy = BleScanPolicy(clockMs = { now })
+
+        assertFalse(policy.shouldInitiate(remoteHigh, "peer-high", localBeaconId = lowId, nowMs = now))
+        now += BleScanPolicy.TIE_BREAKER_FALLBACK_MS
+        assertTrue(policy.shouldInitiate(remoteHigh, "peer-high", localBeaconId = lowId, nowMs = now))
+
+        policy.recordInboundSyncFromDevice("peer-high", nowMs = now)
+        assertTrue(policy.isInCooldown(remoteHigh.beaconIdHex, nowMs = now))
+        assertFalse(policy.shouldInitiate(remoteHigh, "peer-high", localBeaconId = lowId, nowMs = now))
+
+        now += BleScanPolicy.BURST_COOLDOWN_MS - 1L
+        assertFalse(policy.shouldInitiate(remoteHigh, "peer-high", localBeaconId = lowId, nowMs = now))
+
+        policy.clearCooldowns()
+        assertTrue(
+            policy.shouldInitiate(
+                remoteHigh,
+                "peer-high",
+                localBeaconId = lowId,
+                nowMs = now,
+                bypassTieBreaker = true
+            )
+        )
+    }
+
+    @Test
     fun triggerImmediateSyncDialsRecentBeaconsAndPrunesExpired() {
         var now = 1_000L
         val lowId = byteArrayOf(0x10, 0, 0, 0, 0, 0, 0, 0)

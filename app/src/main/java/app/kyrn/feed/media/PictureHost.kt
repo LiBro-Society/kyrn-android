@@ -8,6 +8,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -31,6 +32,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -45,6 +47,7 @@ import app.kyrn.shell.AppTheme
 import app.kyrn.ui.kit.AppIcon
 import app.kyrn.ui.kit.icons.AppIcons
 import app.kyrn.ui.screens.common.LocalRemoteImage
+import app.kyrn.ui.screens.common.LocalTransparentRemoteImagePlaceholder
 import app.kyrn.ui.screens.common.RemoteImageContent
 import app.kyrn.ui.screens.post.LocalVideoThumbnailProvider
 import app.kyrn.ui.screens.post.VideoPreview
@@ -120,8 +123,9 @@ fun ProvideRemoteImages(content: @Composable () -> Unit) {
     val host: RemoteImageContent = remember(loader, autoLoad, torReady, context) {
         { url, description, modifier, userApproved, fit, offlinePlaceholder, onLoadedChange ->
             val c = AppTheme.colors
+            val transparentBg = fit || LocalTransparentRemoteImagePlaceholder.current
             Box(
-                modifier.background(if (fit) androidx.compose.ui.graphics.Color.Transparent else c.surface2).clipToBounds(),
+                modifier.background(if (transparentBg) androidx.compose.ui.graphics.Color.Transparent else c.surface2).clipToBounds(),
                 contentAlignment = Alignment.Center
             ) {
                 val isLocalScheme = LocalPictureUris.isLocalScheme(url)
@@ -140,14 +144,38 @@ fun ProvideRemoteImages(content: @Composable () -> Unit) {
                     PicturePolicy.shouldLoad(autoLoad, tappedToLoad = userApproved)
 
                 if (!offlinePlaceholder && onLoadedChange == null) {
-                    if (isLocalUri || isRemoteHttps) {
+                    if (isLocalUri || (isRemoteHttps && torReady)) {
+                        var loadState by remember(url) {
+                            mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty)
+                        }
+                        var retryKey by remember(url) { mutableIntStateOf(0) }
+                        val model: Any = if (isRemoteHttps && retryKey > 0) {
+                            remember(url, retryKey, context) {
+                                ImageRequest.Builder(context)
+                                    .data(url)
+                                    .setParameter("retry", retryKey, memoryCacheKey = null)
+                                    .build()
+                            }
+                        } else {
+                            url
+                        }
                         AsyncImage(
-                            model = url,
+                            model = model,
                             imageLoader = loader,
                             contentDescription = description,
                             contentScale = if (fit) ContentScale.Fit else ContentScale.Crop,
+                            onState = { loadState = it },
                             modifier = Modifier.fillMaxSize()
                         )
+                        if (!transparentBg && isRemoteHttps && loadState is AsyncImagePainter.State.Error) {
+                            FailedPhotoPlaceholder(
+                                onRetry = {
+                                    loadState = AsyncImagePainter.State.Empty
+                                    retryKey++
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
                     } else if (localFile != null) {
                         AsyncImage(
                             model = ImageRequest.Builder(context)
@@ -251,6 +279,15 @@ fun ProvideRemoteImages(content: @Composable () -> Unit) {
                                     onState = { loadState = it },
                                     modifier = Modifier.fillMaxSize()
                                 )
+                                if (!transparentBg && canFetchNetwork && loadState is AsyncImagePainter.State.Error) {
+                                    FailedPhotoPlaceholder(
+                                        onRetry = {
+                                            loadState = AsyncImagePainter.State.Empty
+                                            retryKey++
+                                        },
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
                             }
                         }
                         RemotePhotoDisplayState.TAP_TO_LOAD,
@@ -304,6 +341,32 @@ private fun OfflinePhotoPlaceholder(modifier: Modifier = Modifier) {
             AppIcon(AppIcons.Image, tint = c.muted, size = 16.dp)
             Text(
                 text = stringResource(R.string.p5_photo_loads_when_online),
+                style = AppTheme.type.caption,
+                color = c.muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun FailedPhotoPlaceholder(onRetry: () -> Unit, modifier: Modifier = Modifier) {
+    val c = AppTheme.colors
+    Box(
+        modifier = modifier
+            .background(c.surface2)
+            .clickable(role = Role.Button, onClick = onRetry)
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            AppIcon(AppIcons.Image, tint = c.muted, size = 16.dp)
+            Text(
+                text = stringResource(R.string.p5_photo_failed_retry),
                 style = AppTheme.type.caption,
                 color = c.muted,
                 maxLines = 1,

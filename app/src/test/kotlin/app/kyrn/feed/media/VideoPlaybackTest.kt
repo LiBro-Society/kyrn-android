@@ -3,6 +3,7 @@ package app.kyrn.feed.media
 import android.net.Uri
 import androidx.media3.common.C
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -208,5 +209,23 @@ class VideoPlaybackTest {
         assertEquals(0L, state.positionMs)
         assertTrue(state.playWhenReady)
         assertFalse(state.muted)
+    }
+
+    @Test
+    fun `shouldKeepScreenOn is true only while actively playing or buffering without error`() {
+        assertTrue(VideoPlayerRules.shouldKeepScreenOn(playWhenReady = true, playbackState = Player.STATE_READY, failed = false))
+        assertTrue(VideoPlayerRules.shouldKeepScreenOn(playWhenReady = true, playbackState = Player.STATE_BUFFERING, failed = false))
+        assertFalse(VideoPlayerRules.shouldKeepScreenOn(playWhenReady = false, playbackState = Player.STATE_READY, failed = false))
+        assertFalse(VideoPlayerRules.shouldKeepScreenOn(playWhenReady = true, playbackState = Player.STATE_ENDED, failed = false))
+        assertFalse(VideoPlayerRules.shouldKeepScreenOn(playWhenReady = true, playbackState = Player.STATE_IDLE, failed = false))
+        assertFalse(VideoPlayerRules.shouldKeepScreenOn(playWhenReady = true, playbackState = Player.STATE_READY, failed = true))
+    }
+
+    @Test
+    fun `isPlayingUi is false at STATE_ENDED so replay takes one tap`() {
+        assertTrue(VideoPlayerRules.isPlayingUi(playWhenReady = true, playbackState = Player.STATE_READY))
+        assertTrue(VideoPlayerRules.isPlayingUi(playWhenReady = true, playbackState = Player.STATE_BUFFERING))
+        assertFalse(VideoPlayerRules.isPlayingUi(playWhenReady = false, playbackState = Player.STATE_READY))
+        assertFalse(VideoPlayerRules.isPlayingUi(playWhenReady = true, playbackState = Player.STATE_ENDED))
     }
 }

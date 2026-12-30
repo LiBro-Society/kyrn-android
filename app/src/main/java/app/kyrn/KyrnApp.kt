@@ -19,10 +19,10 @@ class KyrnApp : Application() {
         runCatching { RouteController.init(this) }
         runCatching { KaspaPreferenceManager.init(this) }
         runCatching { KyrnThemeStore.init(this) }
-        runCatching { ContactStore.initialize(this) { LinkServiceHolder.tryGetLinkController() } }
-        runCatching { ChatStateHub.initializeConversationPersistence(this) }
         runCatching { FeedAccount.ensureInit(this) }
+        runCatching { ContactStore.initialize(this) { LinkServiceHolder.tryGetLinkController() } }
         runCatching { AccountAliasRegistry.initialize(this) }
+        runCatching { ChatStateHub.initializeConversationPersistence(this) }
         runCatching { OnlineDmService.initialize(this) }
     }
 }

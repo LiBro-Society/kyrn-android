@@ -18,12 +18,20 @@ import app.kyrn.gateway.GatewayService
 import kotlinx.coroutines.delay
 import app.kyrn.services.KyrnPrefs
 
-enum class OfflinePill { HIDDEN, OFFLINE, VIA_NEARBY }
+enum class OfflinePill { HIDDEN, OFFLINE, NEARBY_PEERS, VIA_NEARBY, BLUETOOTH_OFF, NEARBY_OFF }
 
 object ShellHints {
-    fun pill(online: Boolean, nearbyGateway: Boolean): OfflinePill = when {
+    fun pill(
+        online: Boolean,
+        nearbyGateway: Boolean,
+        nearbyPeers: Boolean = false,
+        radioState: NearbyRadioState = NearbyRadioState.READY
+    ): OfflinePill = when {
         online -> OfflinePill.HIDDEN
-        nearbyGateway -> OfflinePill.VIA_NEARBY
+        nearbyGateway && radioState == NearbyRadioState.READY -> OfflinePill.VIA_NEARBY
+        radioState == NearbyRadioState.BLUETOOTH_OFF -> OfflinePill.BLUETOOTH_OFF
+        radioState.isFixable -> OfflinePill.NEARBY_OFF
+        radioState == NearbyRadioState.READY && nearbyPeers -> OfflinePill.NEARBY_PEERS
         else -> OfflinePill.OFFLINE
     }
 

@@ -13,10 +13,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 
-/**
- * Clean-room non-exported receiver handling notification actions (pure MPL-2.0).
- * Validates action, per-process 256-bit internal token (constant-time), and bounded `peerID`.
- */
 class NotifActionReceiver : BroadcastReceiver() {
     sealed class ParsedAction {
         data class MarkRead(val peerId: String) : ParsedAction()
@@ -28,7 +24,19 @@ class NotifActionReceiver : BroadcastReceiver() {
         val appContext = context.applicationContext ?: context
         when (parsed) {
             is ParsedAction.StopNearby -> {
-                SyncForegroundService.stop(appContext, byUser = true)
+                val stopEpoch = SyncForegroundService.markUserStoppedAndCaptureEpoch()
+                runCatching { PermissionController.publishRadioState(appContext, bleRequired = true) }
+                val pending = goAsync()
+                val handler = CoroutineExceptionHandler { _, _ -> }
+                CoroutineScope(SupervisorJob() + Dispatchers.IO + handler).launch {
+                    try {
+                        withTimeout(RECEIVER_TIMEOUT_MS) {
+                            SyncForegroundService.stopIfEpochMatches(appContext, stopEpoch, byUser = true)
+                        }
+                    } finally {
+                        runCatching { pending.finish() }
+                    }
+                }
             }
             is ParsedAction.MarkRead -> {
                 val pending = goAsync()
@@ -38,6 +46,7 @@ class NotifActionReceiver : BroadcastReceiver() {
                         withTimeout(RECEIVER_TIMEOUT_MS) {
                             val canonical = ContactStore.canonicalConversationId(parsed.peerId)
                             ChatStateHub.setPrivateConversationRead(canonical, true)
+                            ChatStateHub.awaitConversationPersistenceSuspend()
                             KyrnNotifier.acknowledgeConversation(appContext, canonical)
                         }
                     } finally {

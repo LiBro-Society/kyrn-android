@@ -50,10 +50,6 @@ sealed class DeliveryStatus : Parcelable {
     }
 }
 
-/**
- * Clean-room immutable chat message model (pure MPL-2.0).
- * Local storage model only; Layer B uses its own binary envelope framing.
- */
 @Parcelize
 data class ChatMessage(
     val id: String = UUID.randomUUID().toString().uppercase(),

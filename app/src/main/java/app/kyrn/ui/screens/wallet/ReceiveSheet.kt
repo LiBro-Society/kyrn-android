@@ -48,13 +48,16 @@ data class ReceiveUiState(
     val qr: ImageBitmap? = null,
     val network: ReceiveNetwork = ReceiveNetwork.BASE,
     val showNetworkPicker: Boolean = false,
-    val unavailable: Boolean = false
+    val unavailable: Boolean = false,
+    val showFundWithOtherCoin: Boolean = false,
+    val showFiatHint: Boolean = false
 )
 
 data class ReceiveActions(
     val onCopy: () -> Unit = {},
     val onShare: () -> Unit = {},
-    val onSelectNetwork: (ReceiveNetwork) -> Unit = {}
+    val onSelectNetwork: (ReceiveNetwork) -> Unit = {},
+    val onFundWithOtherCoin: () -> Unit = {}
 )
 
 @Composable
@@ -154,6 +157,17 @@ fun ReceiveSheet(state: ReceiveUiState, on: ReceiveActions, modifier: Modifier =
                 modifier = Modifier.weight(1f)
             )
         }
+        if (state.showFundWithOtherCoin) {
+            PillAction(
+                label = stringResource(R.string.p5_wallet_fund_other_coin),
+                icon = AppIcons.Swap,
+                filled = false,
+                onClick = on.onFundWithOtherCoin,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp)
+            )
+        }
         if (isBase) {
             Text(
                 text = stringResource(R.string.p5_wallet_receive_base_note),
@@ -169,6 +183,15 @@ fun ReceiveSheet(state: ReceiveUiState, on: ReceiveActions, modifier: Modifier =
                 color = c.muted,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(top = 14.dp)
+            )
+        }
+        if (state.showFiatHint) {
+            Text(
+                text = stringResource(R.string.p5_wallet_receive_fiat_hint),
+                style = AppTheme.type.micro,
+                color = c.muted,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(top = 8.dp)
             )
         }
     }

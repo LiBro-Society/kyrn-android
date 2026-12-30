@@ -110,6 +110,18 @@ import app.kyrn.ui.screens.wallet.HowToGetEthSheet
 import app.kyrn.ui.screens.wallet.PaymentDetailActions
 import app.kyrn.ui.screens.wallet.PaymentDetailSheet
 import app.kyrn.ui.screens.wallet.PaymentDetailUiState
+import app.kyrn.net.RouteController
+import app.kyrn.net.RouteMode
+import app.kyrn.swap.SwapAsset
+import app.kyrn.swap.SwapQuote
+import app.kyrn.swap.SwapResult
+import app.kyrn.swap.SwapRouter
+import app.kyrn.swap.SwapStatus
+import app.kyrn.swap.SwapTrade
+import app.kyrn.swap.SwapTradeStore
+import app.kyrn.ui.screens.wallet.FundWithCoinActions
+import app.kyrn.ui.screens.wallet.FundWithCoinSheet
+import app.kyrn.ui.screens.wallet.FundWithCoinUiState
 import app.kyrn.ui.screens.wallet.ReceiveActions
 import app.kyrn.ui.screens.wallet.ReceiveNetwork
 import app.kyrn.ui.screens.wallet.ReceiveSheet
@@ -523,6 +535,18 @@ internal fun BaseIncomingDetailSheetOverlay(
     }
 }
 
+private fun swapTerminalToastMessage(context: Context, trade: SwapTrade): String? = when (trade.status) {
+    SwapStatus.DONE -> context.getString(
+        R.string.p5_swap_toast_done,
+        trade.expectedReceiveAmount,
+        trade.destAsset.symbol
+    )
+    SwapStatus.EXPIRED -> context.getString(R.string.p5_swap_toast_expired)
+    SwapStatus.REFUNDED -> context.getString(R.string.p5_swap_toast_refunded)
+    SwapStatus.FAILED -> context.getString(R.string.p5_swap_toast_failed)
+    else -> null
+}
+
 @Composable
 internal fun ReceiveSheetOverlay(
     visible: Boolean,
@@ -530,14 +554,22 @@ internal fun ReceiveSheetOverlay(
     onDismiss: () -> Unit,
     baseAddress: String? = null,
     initialNetwork: ReceiveNetwork = ReceiveNetwork.BASE,
-    showNetworkPicker: Boolean = false
+    showNetworkPicker: Boolean = false,
+    showFiatHint: Boolean = false,
+    onFundingSwapCompleted: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val copiedMsg = stringResource(R.string.p5_wallet_address_copied)
+    val depositCopiedMsg = stringResource(R.string.p5_swap_deposit_copied)
+    val tradeIdCopiedMsg = stringResource(R.string.p5_swap_trade_id_copied)
     var selectedNetwork by remember(visible, initialNetwork) { mutableStateOf(initialNetwork) }
     val activeNetwork = if (showNetworkPicker) selectedNetwork else initialNetwork
+    var showFundSheet by remember(visible, activeNetwork) { mutableStateOf(false) }
     val shown = if (showNetworkPicker) visible else (visible && !address.isNullOrBlank())
-    BackHandler(enabled = shown) { onDismiss() }
+    BackHandler(enabled = shown) {
+        if (showFundSheet) showFundSheet = false else onDismiss()
+    }
     val activeAddress = when (activeNetwork) {
         ReceiveNetwork.KAS -> address?.takeIf { it.isNotBlank() }
         ReceiveNetwork.BASE -> baseAddress?.takeIf { it.isNotBlank() }
@@ -545,43 +577,321 @@ internal fun ReceiveSheetOverlay(
     val qr = remember(activeAddress) {
         activeAddress?.let { KaspaQr.bitmap(it, 440)?.asImageBitmap() }
     }
+
+    val account by FeedAccount.state.collectAsState()
+    val ownerPub = account.publicKeyHex.orEmpty().lowercase()
+    val torMode by RouteController.modeFlow.collectAsState()
+    val torEnabled = torMode == RouteMode.TOR
+    val router = remember { SwapRouter() }
+    val destOptions = remember { listOf(SwapAsset.USDC_BASE, SwapAsset.ETH_BASE) }
+    var destAsset by remember(showFundSheet, ownerPub) { mutableStateOf(destOptions.first()) }
+    val sourceOptions = remember(destAsset) { SwapRouter.sourceOptionsFor(destAsset) }
+    var sourceAsset by remember(destAsset, ownerPub) { mutableStateOf(sourceOptions.firstOrNull() ?: SwapAsset.BTC) }
+    var amountInput by remember(showFundSheet, ownerPub) { mutableStateOf("") }
+    var refundInput by remember(showFundSheet, sourceAsset, ownerPub) {
+        mutableStateOf(if (sourceAsset.isEvmAddress) baseAddress.orEmpty() else "")
+    }
+    var loadingQuote by remember(showFundSheet, ownerPub) { mutableStateOf(false) }
+    var creatingTrade by remember(showFundSheet, ownerPub) { mutableStateOf(false) }
+    var quote by remember(showFundSheet, ownerPub) { mutableStateOf<SwapQuote?>(null) }
+    var activeTrade by remember(showFundSheet, ownerPub) { mutableStateOf<SwapTrade?>(null) }
+    var swapError by remember(showFundSheet, ownerPub) { mutableStateOf<String?>(null) }
+    var recentTrades by remember(showFundSheet, ownerPub) { mutableStateOf<List<SwapTrade>>(emptyList()) }
+    var quoteSeq by remember(showFundSheet, ownerPub) { mutableIntStateOf(0) }
+    var tradeSeq by remember(showFundSheet, ownerPub) { mutableIntStateOf(0) }
+
+    LaunchedEffect(torEnabled, ownerPub, address, baseAddress) {
+        quote = null
+        quoteSeq++
+    }
+
+    LaunchedEffect(showFundSheet, ownerPub) {
+        if (!showFundSheet || ownerPub.isEmpty()) {
+            recentTrades = emptyList()
+        } else {
+            val capturedOwner = ownerPub
+            val capturedGen = SwapTradeStore.wipeGeneration()
+            val loaded = withContext(Dispatchers.IO) {
+                SwapTradeStore.getInstance(context).listForOwner(
+                    ownerPubkey = capturedOwner,
+                    expectedWipeGeneration = capturedGen,
+                    shouldContinue = {
+                        !FeedAccount.state.value.wiping &&
+                            FeedAccount.state.value.publicKeyHex?.lowercase() == capturedOwner
+                    }
+                )
+            }
+            if (SwapTradeStore.wipeGeneration() == capturedGen &&
+                FeedAccount.state.value.publicKeyHex?.lowercase() == capturedOwner &&
+                !FeedAccount.state.value.wiping
+            ) {
+                recentTrades = loaded
+            }
+        }
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(showFundSheet, ownerPub, activeTrade?.tradeId, activeTrade?.status, lifecycleOwner) {
+        val t = activeTrade ?: return@LaunchedEffect
+        val capturedOwner = ownerPub
+        if (!showFundSheet || capturedOwner.isEmpty() || t.status.isTerminal) return@LaunchedEffect
+        val capturedGen = SwapTradeStore.wipeGeneration()
+        val intervalMs = SwapRouter.STATUS_POLL_INTERVAL_MS
+        val maxPolls = SwapRouter.MAX_STATUS_POLLS
+        var polls = 0
+        while (polls < maxPolls) {
+            val nowBefore = System.currentTimeMillis()
+            val pastExpiryGrace = t.expiresAtMs != null && nowBefore > t.expiresAtMs + 60_000L
+            val needImmediateRefresh = polls == 0 && (pastExpiryGrace || (nowBefore - t.updatedAtMs) >= intervalMs)
+            if (!needImmediateRefresh) {
+                delay(intervalMs)
+            }
+            polls++
+            if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                if (pastExpiryGrace) break
+                continue
+            }
+            if (SwapTradeStore.wipeGeneration() != capturedGen ||
+                FeedAccount.state.value.wiping ||
+                FeedAccount.state.value.publicKeyHex?.lowercase() != capturedOwner
+            ) break
+            val res = withContext(Dispatchers.IO) { router.refreshStatus(t) }
+            if (SwapTradeStore.wipeGeneration() != capturedGen ||
+                FeedAccount.state.value.wiping ||
+                FeedAccount.state.value.publicKeyHex?.lowercase() != capturedOwner
+            ) break
+            if (res is SwapResult.Ok && res.value != t.status) {
+                val updated = t.copy(status = res.value, updatedAtMs = System.currentTimeMillis())
+                val persistedList = withContext(Dispatchers.IO) {
+                    val store = SwapTradeStore.getInstance(context)
+                    val guard = {
+                        !FeedAccount.state.value.wiping &&
+                            FeedAccount.state.value.publicKeyHex?.lowercase() == capturedOwner
+                    }
+                    val ok = store.updateStatus(
+                        ownerPubkey = capturedOwner,
+                        tradeId = t.tradeId,
+                        status = res.value,
+                        updatedAtMs = updated.updatedAtMs,
+                        expectedWipeGeneration = capturedGen,
+                        shouldContinue = guard
+                    )
+                    if (ok) store.listForOwner(capturedOwner, capturedGen, guard) else null
+                }
+                if (persistedList != null &&
+                    SwapTradeStore.wipeGeneration() == capturedGen &&
+                    !FeedAccount.state.value.wiping &&
+                    FeedAccount.state.value.publicKeyHex?.lowercase() == capturedOwner
+                ) {
+                    recentTrades = persistedList
+                    activeTrade = updated
+                    swapTerminalToastMessage(context, updated)?.let { ShellToast.show(it) }
+                    if (res.value == SwapStatus.DONE) {
+                        onFundingSwapCompleted()
+                    }
+                }
+                if (res.value.isTerminal) break
+            }
+            if (t.expiresAtMs != null && System.currentTimeMillis() > t.expiresAtMs + 60_000L) break
+        }
+    }
+    val activeTradeQr = remember(activeTrade?.depositAddress) {
+        activeTrade?.depositAddress?.let { KaspaQr.bitmap(it, 400)?.asImageBitmap() }
+    }
+
     Box(Modifier.fillMaxSize()) {
         SheetHost(
             visible = shown,
-            onDismiss = onDismiss,
+            onDismiss = {
+                showFundSheet = false
+                onDismiss()
+            },
             scrimDescription = stringResource(R.string.p5_close)
         ) {
             val addr = activeAddress.orEmpty()
             val clipLabel = if (activeNetwork == ReceiveNetwork.BASE) "Base address" else "Kaspa address"
-            ReceiveSheet(
-                state = ReceiveUiState(
-                    address = addr,
-                    qr = qr,
-                    network = activeNetwork,
-                    showNetworkPicker = showNetworkPicker,
-                    unavailable = activeAddress == null
-                ),
-                on = ReceiveActions(
-                    onCopy = {
-                        if (addr.isNotEmpty()) {
-                            copyText(context, clipLabel, addr)
-                            ShellToast.show(copiedMsg)
-                        }
-                    },
-                    onShare = {
-                        if (addr.isNotEmpty()) {
-                            runCatching {
-                                val share = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, addr)
+            if (showFundSheet && activeNetwork == ReceiveNetwork.BASE && addr.isNotEmpty()) {
+                val lockedDestAddr = baseAddress.orEmpty()
+                FundWithCoinSheet(
+                    state = FundWithCoinUiState(
+                        destAsset = destAsset,
+                        destOptions = destOptions,
+                        sourceAsset = sourceAsset,
+                        sourceOptions = sourceOptions,
+                        amountInput = amountInput,
+                        refundAddressInput = refundInput,
+                        refundRequired = true,
+                        loadingQuote = loadingQuote,
+                        creatingTrade = creatingTrade,
+                        quote = quote,
+                        activeTrade = activeTrade,
+                        activeTradeQr = activeTradeQr,
+                        error = swapError,
+                        recentTrades = recentTrades
+                    ),
+                    on = FundWithCoinActions(
+                        onSelectDest = { next ->
+                            destAsset = next
+                            quote = null
+                            quoteSeq++
+                            swapError = null
+                        },
+                        onSelectSource = { next ->
+                            sourceAsset = next
+                            quote = null
+                            quoteSeq++
+                            swapError = null
+                            refundInput = if (next.isEvmAddress) baseAddress.orEmpty() else ""
+                        },
+                        onAmountChange = { next ->
+                            amountInput = next
+                            quote = null
+                            quoteSeq++
+                            swapError = null
+                        },
+                        onRefundAddressChange = {
+                            refundInput = it
+                            swapError = null
+                        },
+                        onGetQuote = {
+                            if (!loadingQuote && lockedDestAddr.isNotEmpty() && ownerPub.isNotEmpty()) {
+                                val reqSeq = ++quoteSeq
+                                val capturedOwner = ownerPub
+                                loadingQuote = true
+                                swapError = null
+                                scope.launch {
+                                    val res = withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            router.fetchQuote(
+                                                source = sourceAsset,
+                                                dest = destAsset,
+                                                sendAmount = amountInput,
+                                                destinationAddress = lockedDestAddr,
+                                                refundAddress = refundInput.ifBlank { null }
+                                            )
+                                        }.getOrElse { SwapResult.Err("Swap provider unavailable. Try again shortly.") }
+                                    }
+                                    if (quoteSeq != reqSeq) return@launch
+                                    loadingQuote = false
+                                    if (FeedAccount.state.value.wiping ||
+                                        FeedAccount.state.value.publicKeyHex?.lowercase() != capturedOwner
+                                    ) {
+                                        return@launch
+                                    }
+                                    when (res) {
+                                        is SwapResult.Ok -> quote = res.value
+                                        is SwapResult.Err -> swapError = res.message
+                                    }
                                 }
-                                context.startActivity(Intent.createChooser(share, null))
                             }
+                        },
+                        onCreateTrade = {
+                            val currentQuote = quote
+                            if (!creatingTrade && currentQuote != null && lockedDestAddr.isNotEmpty() && ownerPub.isNotEmpty()) {
+                                val reqSeq = ++tradeSeq
+                                val capturedOwner = ownerPub
+                                val capturedGen = SwapTradeStore.wipeGeneration()
+                                creatingTrade = true
+                                swapError = null
+                                scope.launch {
+                                    val res = withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            router.createTrade(
+                                                ownerPubkey = capturedOwner,
+                                                quote = currentQuote,
+                                                destinationAddress = lockedDestAddr,
+                                                refundAddress = refundInput.ifBlank { null }
+                                            )
+                                        }.getOrElse { SwapResult.Err("Swap provider unavailable. Try again shortly.") }
+                                    }
+                                    if (tradeSeq != reqSeq) return@launch
+                                    creatingTrade = false
+                                    val stillCurrent = SwapTradeStore.wipeGeneration() == capturedGen &&
+                                        !FeedAccount.state.value.wiping &&
+                                        FeedAccount.state.value.publicKeyHex?.lowercase() == capturedOwner
+                                    if (!stillCurrent) return@launch
+                                    when (res) {
+                                        is SwapResult.Ok -> {
+                                            val savedList = withContext(Dispatchers.IO) {
+                                                val store = SwapTradeStore.getInstance(context)
+                                                val guard = {
+                                                    !FeedAccount.state.value.wiping &&
+                                                        FeedAccount.state.value.publicKeyHex?.lowercase() == capturedOwner
+                                                }
+                                                val ok = store.upsert(
+                                                    trade = res.value,
+                                                    expectedWipeGeneration = capturedGen,
+                                                    shouldContinue = guard
+                                                )
+                                                if (ok) store.listForOwner(capturedOwner, capturedGen, guard) else null
+                                            }
+                                            if (savedList != null &&
+                                                SwapTradeStore.wipeGeneration() == capturedGen &&
+                                                !FeedAccount.state.value.wiping &&
+                                                FeedAccount.state.value.publicKeyHex?.lowercase() == capturedOwner
+                                            ) {
+                                                recentTrades = savedList
+                                                activeTrade = res.value
+                                                quote = null
+                                            }
+                                        }
+                                        is SwapResult.Err -> swapError = res.message
+                                    }
+                                }
+                            }
+                        },
+                        onCopyDepositAddress = { dep ->
+                            copyText(context, "Deposit address", dep)
+                            ShellToast.show(depositCopiedMsg)
+                        },
+                        onCopyTradeId = { id ->
+                            copyText(context, "Swap Trade ID", id)
+                            ShellToast.show(tradeIdCopiedMsg)
+                        },
+                        onSelectRecentTrade = { picked ->
+                            activeTrade = picked
+                            swapError = null
+                        },
+                        onNewSwap = {
+                            activeTrade = null
+                            quote = null
+                            swapError = null
                         }
-                    },
-                    onSelectNetwork = { selectedNetwork = it }
+                    )
                 )
-            )
+            } else {
+                ReceiveSheet(
+                    state = ReceiveUiState(
+                        address = addr,
+                        qr = qr,
+                        network = activeNetwork,
+                        showNetworkPicker = showNetworkPicker,
+                        unavailable = activeAddress == null,
+                        showFundWithOtherCoin = activeNetwork == ReceiveNetwork.BASE && activeAddress != null && ownerPub.isNotEmpty(),
+                        showFiatHint = showFiatHint && activeNetwork == ReceiveNetwork.BASE && activeAddress != null
+                    ),
+                    on = ReceiveActions(
+                        onCopy = {
+                            if (addr.isNotEmpty()) {
+                                copyText(context, clipLabel, addr)
+                                ShellToast.show(copiedMsg)
+                            }
+                        },
+                        onShare = {
+                            if (addr.isNotEmpty()) {
+                                runCatching {
+                                    val share = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_TEXT, addr)
+                                    }
+                                    context.startActivity(Intent.createChooser(share, null))
+                                }
+                            }
+                        },
+                        onSelectNetwork = { selectedNetwork = it },
+                        onFundWithOtherCoin = { showFundSheet = true }
+                    )
+                )
+            }
         }
     }
 }
@@ -1414,13 +1724,84 @@ fun WalletHost() {
             }
         }
 
+    val walletSwapRouter = remember { SwapRouter() }
+    LaunchedEffect(lifecycleOwner, account.publicKeyHex, showReceive, account.wiping, account.walletUnreadable) {
+        val capturedOwner = account.publicKeyHex?.lowercase().orEmpty()
+        if (showReceive || capturedOwner.isEmpty() || account.wiping || account.walletUnreadable) {
+            return@LaunchedEffect
+        }
+        val appCtx = context.applicationContext
+        val capturedGen = SwapTradeStore.wipeGeneration()
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            val lastPollByTrade = HashMap<String, Long>()
+            var polls = 0
+            while (polls < 60) {
+                if (SwapTradeStore.wipeGeneration() != capturedGen ||
+                    FeedAccount.state.value.wiping ||
+                    FeedAccount.state.value.publicKeyHex?.lowercase() != capturedOwner
+                ) break
+                val guard = {
+                    !FeedAccount.state.value.wiping &&
+                        FeedAccount.state.value.publicKeyHex?.lowercase() == capturedOwner
+                }
+                val nowMs = System.currentTimeMillis()
+                val inFlight = withContext(Dispatchers.IO) {
+                    SwapTradeStore.getInstance(appCtx)
+                        .listForOwner(capturedOwner, capturedGen, guard)
+                        .filter { !it.status.isTerminal && (nowMs - it.createdAtMs) <= 2L * 3_600_000L }
+                        .take(3)
+                }
+                if (inFlight.isEmpty()) break
+                val pollIntervalMs = SwapRouter.STATUS_POLL_INTERVAL_MS
+                delay(pollIntervalMs)
+                polls++
+                val checkNowMs = System.currentTimeMillis()
+                for (trade in inFlight) {
+                    if (SwapTradeStore.wipeGeneration() != capturedGen || !guard()) break
+                    val lastChecked = lastPollByTrade[trade.tradeId] ?: trade.updatedAtMs
+                    if (checkNowMs - lastChecked < pollIntervalMs - 1_000L) continue
+                    lastPollByTrade[trade.tradeId] = checkNowMs
+                    val res = withContext(Dispatchers.IO) {
+                        runCatching { walletSwapRouter.refreshStatus(trade) }.getOrNull()
+                    }
+                    if (res is SwapResult.Ok && res.value != trade.status) {
+                        val updated = trade.copy(status = res.value, updatedAtMs = System.currentTimeMillis())
+                        val ok = withContext(Dispatchers.IO) {
+                            SwapTradeStore.getInstance(appCtx).updateStatus(
+                                ownerPubkey = capturedOwner,
+                                tradeId = trade.tradeId,
+                                status = res.value,
+                                updatedAtMs = updated.updatedAtMs,
+                                expectedWipeGeneration = capturedGen,
+                                shouldContinue = guard
+                            )
+                        }
+                        if (ok && SwapTradeStore.wipeGeneration() == capturedGen && guard()) {
+                            swapTerminalToastMessage(context, updated)?.let { ShellToast.show(it) }
+                            if (res.value == SwapStatus.DONE) {
+                                triggerWalletRefresh()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
         ReceiveSheetOverlay(
             visible = showReceive,
             address = inAppAddress,
-            onDismiss = { showReceive = false },
+            onDismiss = {
+                showReceive = false
+                triggerWalletRefresh()
+            },
             baseAddress = baseAddress,
             initialNetwork = receiveInitialNetwork,
-            showNetworkPicker = true
+            showNetworkPicker = true,
+            showFiatHint = wallet.balanceSompi == 0L &&
+                baseSnapshot?.availableUsdc?.isPositive != true &&
+                baseSnapshot?.availableEth?.isPositive != true,
+            onFundingSwapCompleted = { triggerWalletRefresh() }
         )
 
         RecoveryWordsGateOverlay(
@@ -1439,8 +1820,8 @@ fun SendHost() {
     val wallet by engine.state.collectAsState()
     val profiles by FeedNetwork.profiles.collectAsState()
     val online = rememberIsOnline()
-    val nearbyGateway = rememberNearbyGateway(active = !online)
     val nearbyRadioState by NearbyRadio.state.collectAsState()
+    val nearbyGateway = rememberNearbyGateway(active = !online && nearbyRadioState.isReady)
     val prefill = ShellNavigator.sendPrefill
 
     LaunchedEffect(Unit) {
@@ -1958,7 +2339,7 @@ fun SendHost() {
                 val reviewOffline = WalletHostLogic.offlineNote(
                     online = online,
                     nearbyGateway = nearbyGateway,
-                    bluetoothOff = nearbyRadioState == NearbyRadioState.BLUETOOTH_OFF
+                    radioState = nearbyRadioState
                 )
                 ReviewSheet(
                     state = ReviewUiState(
@@ -2019,7 +2400,8 @@ fun SendHost() {
                             if (launched == null) {
                                 localSending = false
                             }
-                        }
+                        },
+                        onFixRadio = { NearbyRadio.onFix?.invoke() }
                     )
                 )
             }

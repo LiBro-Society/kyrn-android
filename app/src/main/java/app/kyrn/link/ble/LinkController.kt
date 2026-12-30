@@ -124,8 +124,13 @@ class LinkController(
         isForegroundProvider = { foregroundActive.get() },
         onAcceptLoopBroken = { scheduleAcceptLoopRecovery() },
         onAdvertisingFailed = {
-            if (started.get() && _radioState.value == LinkRadioState.ADVERTISING_AND_SCANNING) {
-                _radioState.value = LinkRadioState.SCANNING_ONLY
+            if (started.get()) {
+                if (_radioState.value == LinkRadioState.ADVERTISING_AND_SCANNING) {
+                    _radioState.value = LinkRadioState.SCANNING_ONLY
+                }
+                if (adapterProvider()?.isEnabled == true) {
+                    scheduleAcceptLoopRecovery()
+                }
             }
         },
         onAcceptedConnection = {
@@ -152,6 +157,22 @@ class LinkController(
                 scannerController.setForegroundActive(true)
                 advertiserServer.updatePowerMode(true)
             }
+            if (started.get() &&
+                _radioState.value == LinkRadioState.SCANNING_ONLY &&
+                adapterProvider()?.isEnabled == true
+            ) {
+                val shouldRetry = synchronized(lock) {
+                    if (acceptRecoveryJob?.isActive != true) {
+                        acceptRecoveryAttempts = 0
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (shouldRetry) {
+                    scheduleAcceptLoopRecovery()
+                }
+            }
         } else {
             val job = scope.launch {
                 delay(BACKGROUND_DOWNGRADE_DEBOUNCE_MS)
@@ -172,15 +193,20 @@ class LinkController(
         stop()
     }
 
-    fun restartAfterRadioAvailable() = synchronized(lifecycleLock) {
-        val adapter = adapterProvider()
-        if (adapter == null || !adapter.isEnabled) {
-            stopLocked()
-            return@synchronized
+    fun restartAfterRadioAvailable() {
+        val clearedPeers = synchronized(lifecycleLock) {
+            val adapter = adapterProvider()
+            if (adapter == null || !adapter.isEnabled) {
+                return@synchronized stopLocked()
+            }
+            val state = _radioState.value
+            if (state == LinkRadioState.STOPPED || state == LinkRadioState.ERROR || !started.get()) {
+                startLocked(startWithSilentGap = false)
+            }
+            false
         }
-        val state = _radioState.value
-        if (state == LinkRadioState.STOPPED || state == LinkRadioState.ERROR || !started.get()) {
-            startLocked(startWithSilentGap = false)
+        if (clearedPeers) {
+            onVerifiedPeersChanged?.invoke(emptyList())
         }
     }
 
@@ -201,6 +227,7 @@ class LinkController(
             capturedWipeGen = wipeGeneration
             acceptRecoveryJob = scope.launch {
                 delay(delayMs)
+                var retryNext = false
                 synchronized(lifecycleLock) {
                     val genMatches = synchronized(lock) { wipeGeneration == capturedWipeGen }
                     if (!started.get() || !genMatches) return@synchronized
@@ -208,11 +235,24 @@ class LinkController(
                     if (!adapter.isEnabled) return@synchronized
                     val beaconId = beaconRotator.currentBeaconId() ?: return@synchronized
                     val ok = advertiserServer.start(scope, beaconId)
-                    _radioState.value = if (ok) {
-                        LinkRadioState.ADVERTISING_AND_SCANNING
+                    if (ok) {
+                        synchronized(lock) { acceptRecoveryAttempts = 0 }
+                        _radioState.value = LinkRadioState.ADVERTISING_AND_SCANNING
                     } else {
-                        LinkRadioState.SCANNING_ONLY
+                        _radioState.value = LinkRadioState.SCANNING_ONLY
+                        retryNext = true
                     }
+                }
+                if (retryNext && started.get() && adapterProvider()?.isEnabled == true) {
+                    val canChain = synchronized(lock) {
+                        if (wipeGeneration == capturedWipeGen) {
+                            acceptRecoveryJob = null
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    if (canChain) scheduleAcceptLoopRecovery()
                 }
             }
         }
@@ -243,33 +283,52 @@ class LinkController(
         beaconRotator.start(
             scope = scope,
             onStopAdvertising = {
-                advertiserServer.stop()
+                synchronized(lifecycleLock) {
+                    if (!started.get()) return@synchronized
+                    advertiserServer.stop()
+                }
             },
             onStartAdvertising = { beaconId ->
-                if (scannerStarted.compareAndSet(false, true) && started.get()) {
-                    scannerController.start(scope)
+                var scheduleRecovery = false
+                synchronized(lifecycleLock) {
+                    if (!started.get() || adapterProvider()?.isEnabled != true) return@synchronized
+                    if (scannerStarted.compareAndSet(false, true)) {
+                        scannerController.start(scope)
+                    }
+                    val ok = advertiserServer.start(scope, beaconId)
+                    _radioState.value = if (ok) {
+                        synchronized(lock) { acceptRecoveryAttempts = 0 }
+                        LinkRadioState.ADVERTISING_AND_SCANNING
+                    } else {
+                        scheduleRecovery = true
+                        LinkRadioState.SCANNING_ONLY
+                    }
                 }
-                val ok = advertiserServer.start(scope, beaconId)
-                _radioState.value = if (ok) {
-                    LinkRadioState.ADVERTISING_AND_SCANNING
-                } else {
-                    LinkRadioState.SCANNING_ONLY
+                if (scheduleRecovery && started.get() && adapterProvider()?.isEnabled == true) {
+                    scheduleAcceptLoopRecovery()
                 }
             },
             onSilentGapChanged = { inGap ->
-                if (inGap && started.get()) {
-                    _radioState.value = LinkRadioState.SILENT_GAP
+                synchronized(lifecycleLock) {
+                    if (inGap && started.get()) {
+                        _radioState.value = LinkRadioState.SILENT_GAP
+                    }
                 }
             },
             startWithSilentGap = startWithSilentGap
         )
     }
 
-    fun stop() = synchronized(lifecycleLock) {
-        stopLocked()
+    fun stop() {
+        val hadPeers = synchronized(lifecycleLock) {
+            stopLocked()
+        }
+        if (hadPeers) {
+            onVerifiedPeersChanged?.invoke(emptyList())
+        }
     }
 
-    private fun stopLocked() {
+    private fun stopLocked(): Boolean {
         val recoveryToCancel: Job?
         synchronized(lock) {
             recoveryToCancel = acceptRecoveryJob
@@ -280,7 +339,7 @@ class LinkController(
         if (!started.compareAndSet(true, false)) {
             scannerStarted.set(false)
             _radioState.value = LinkRadioState.STOPPED
-            return
+            return clearVisiblePeersLocked()
         }
         val socketsToClose: List<BluetoothSocket>
         synchronized(lock) {
@@ -295,7 +354,16 @@ class LinkController(
         advertiserServer.stop()
         socketsToClose.forEach { closeQuietly(it) }
         linksJob.cancelChildren()
+        val hadPeers = clearVisiblePeersLocked()
         _radioState.value = LinkRadioState.STOPPED
+        return hadPeers
+    }
+
+    private fun clearVisiblePeersLocked(): Boolean = synchronized(lock) {
+        val hadPeers = _verifiedPeers.value.isNotEmpty() || peerRegistry.activePeers().isNotEmpty()
+        peerRegistry.clear()
+        _verifiedPeers.value = emptyList()
+        hadPeers
     }
 
     fun wipeAndRotate(): Boolean = synchronized(lifecycleLock) {
@@ -332,11 +400,14 @@ class LinkController(
     }
 
     fun refreshVerifiedPeers() {
-        val active = peerRegistry.activePeers()
-        val prev = _verifiedPeers.value
-        _verifiedPeers.value = active
-        if (active != prev) {
-            onVerifiedPeersChanged?.invoke(active)
+        val changed: List<VerifiedNearbyPeer>? = synchronized(lock) {
+            val active = if (!started.get()) emptyList() else peerRegistry.activePeers()
+            val prev = _verifiedPeers.value
+            _verifiedPeers.value = active
+            if (active != prev) active else null
+        }
+        if (changed != null) {
+            onVerifiedPeersChanged?.invoke(changed)
         }
     }
 
@@ -575,6 +646,12 @@ class LinkController(
                 throttle.recordFailure(peerKey, throttleGen)
             } else {
                 throttle.recordHelloVerified(peerKey, throttleGen)
+                if (!summary.timedOut &&
+                    summary.totalNewEnvelopes == 0 &&
+                    synchronized(lock) { wipeGeneration == sessionWipeGen }
+                ) {
+                    scannerController.recordInboundZeroNewSync(peerKey)
+                }
             }
         } catch (ce: CancellationException) {
             throw ce

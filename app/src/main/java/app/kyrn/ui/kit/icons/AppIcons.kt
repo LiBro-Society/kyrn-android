@@ -21,6 +21,7 @@ object AppIcons {
     val MailActive by lazy { build("MailActive", 2.6f, join = StrokeJoin.Round, paths = MAIL) }
     val Reply by lazy { build("Reply", 1.8f, join = StrokeJoin.Round, paths = REPLY) }
     val Repost by lazy { build("Repost", 1.8f, cap = StrokeCap.Round, join = StrokeJoin.Round, paths = REPOST) }
+    val Swap by lazy { build("Swap", 1.8f, cap = StrokeCap.Round, join = StrokeJoin.Round, paths = SWAP) }
     val Heart by lazy { build("Heart", 1.8f, fill = false, HEART) }
     val HeartFilled by lazy { build("HeartFilled", 1.8f, fill = true, HEART) }
     val Coin by lazy { build("Coin", 1.9f, cap = StrokeCap.Round, join = StrokeJoin.Round, paths = COIN) }
@@ -56,7 +57,7 @@ object AppIcons {
         listOf(
             "Home" to Home, "HomeFilled" to HomeFilled, "Search" to Search, "SearchActive" to SearchActive,
             "Nearby" to Nearby, "NearbyActive" to NearbyActive, "Bell" to Bell, "BellFilled" to BellFilled,
-            "Mail" to Mail, "MailActive" to MailActive, "Reply" to Reply, "Repost" to Repost,
+            "Mail" to Mail, "MailActive" to MailActive, "Reply" to Reply, "Repost" to Repost, "Swap" to Swap,
             "Heart" to Heart, "HeartFilled" to HeartFilled, "Coin" to Coin,
             "DollarCoin" to DollarCoin, "DollarCoinActive" to DollarCoinActive, "Share" to Share, "Back" to Back,
             "Close" to Close, "Plus" to Plus, "Image" to Image, "Send" to Send, "Scan" to Scan, "Copy" to Copy,
@@ -112,6 +113,7 @@ private val BELL = listOf("M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z", "M10 20a2 2 0 
 private val MAIL = listOf(rect(3f, 5f, 18f, 14f, 2f), "m3 7 9 6 9-6")
 private val REPLY = listOf("M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z")
 private val REPOST = listOf("M17 2l3 3-3 3", "M4 11V9a4 4 0 0 1 4-4h12", "M7 22l-3-3 3-3", "M20 13v2a4 4 0 0 1-4 4H4")
+private val SWAP = listOf("M16 4l4 4-4 4", "M20 8H4", "M8 20l-4-4 4-4", "M4 16h16")
 private val HEART = listOf("M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z")
 private val COIN = listOf(
     "M7 5v14",

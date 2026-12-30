@@ -31,6 +31,7 @@ internal class GatewayDownlinkController(
         const val DOWNLINK_EVENTS_PER_MIN_PER_PEER = 60
         const val MAX_FEED_PULL_REQUESTS_PER_MIN_PER_PEER = 3
         const val FEED_PULL_REQUEST_COOLDOWN_MS = 15_000L
+        const val FEED_PULL_RESPONSE_WINDOW_MS = 5L * 60L * 1000L
         const val FEED_PULL_SWEEP_INTERVAL_MS = 2L * 60L * 1000L
         const val DM_DOWNLINK_LEASE_MS = 10L * 60L * 1000L
         const val DM_DOWNLINK_REQUEST_INTERVAL_MS = 2L * 60L * 1000L
@@ -126,6 +127,8 @@ internal class GatewayDownlinkController(
     fun onRelaysConnected() {
         synchronized(lock) {
             lastDmRequestSentAtByGateway.clear()
+            lastPullSentAtByGateway.clear()
+            lastPullAuthorsByGateway.clear()
         }
     }
 
@@ -292,7 +295,10 @@ internal class GatewayDownlinkController(
         preferredGatewayPeerId: String? = null,
         minIntervalMs: Long = Limits.FEED_PULL_REQUEST_COOLDOWN_MS
     ): Boolean {
-        if (relaysConnected()) return false
+        if (relaysConnected()) {
+            onRelaysConnected()
+            return false
+        }
         val gatewayPeer = selectGatewayPeer(preferredGatewayPeerId) ?: return false
 
         val nowMs = clockMs()
@@ -398,23 +404,35 @@ internal class GatewayDownlinkController(
     }
 
     fun isExpectedFeedDownlink(event: NostrEvent, fromPeerID: String): Boolean {
+        if (relaysConnected()) return false
         if (event.kind != NostrKind.TEXT_NOTE) return false
+        if (event.tags.any { it.firstOrNull() == "e" }) return false
         if (!isPeerVerifiedNearby()(fromPeerID)) return false
+        val nowMs = clockMs()
         val requestedAuthors = synchronized(lock) {
-            if (!lastPullSentAtByGateway.containsKey(fromPeerID)) null
-            else lastPullAuthorsByGateway[fromPeerID]
+            val pulledAt = lastPullSentAtByGateway[fromPeerID] ?: return@synchronized null
+            if (nowMs < pulledAt || nowMs - pulledAt > Limits.FEED_PULL_RESPONSE_WINDOW_MS) {
+                return@synchronized null
+            }
+            lastPullAuthorsByGateway[fromPeerID]
         } ?: return false
         return event.pubkey.trim().lowercase() in requestedAuthors
     }
 
     fun handleIncomingFeedNoteEnvelope(event: NostrEvent, fromPeerID: String): Boolean {
+        if (relaysConnected()) return false
         if (!isPeerVerifiedNearby()(fromPeerID)) return false
-        val requestedAuthors = synchronized(lock) {
-            if (!lastPullSentAtByGateway.containsKey(fromPeerID)) null
-            else lastPullAuthorsByGateway[fromPeerID]
-        } ?: return false
         if (event.kind != NostrKind.TEXT_NOTE) return false
-        val nowSec = clockMs() / 1000L
+        if (event.tags.any { it.firstOrNull() == "e" }) return false
+        val nowMs = clockMs()
+        val requestedAuthors = synchronized(lock) {
+            val pulledAt = lastPullSentAtByGateway[fromPeerID] ?: return@synchronized null
+            if (nowMs < pulledAt || nowMs - pulledAt > Limits.FEED_PULL_RESPONSE_WINDOW_MS) {
+                return@synchronized null
+            }
+            lastPullAuthorsByGateway[fromPeerID]
+        } ?: return false
+        val nowSec = nowMs / 1000L
         val ev = normalizeGenericEvent(event, Limits.MAX_NOTE_FUTURE_SKEW_SECONDS, nowSec) ?: return false
         if (ev.pubkey !in requestedAuthors) return false
 

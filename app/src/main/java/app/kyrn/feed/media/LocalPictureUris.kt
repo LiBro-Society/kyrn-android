@@ -43,6 +43,7 @@ internal object LocalPictureUris {
 
     private fun mediaFolders(context: Context): List<File> = listOf(
         File(context.cacheDir, "video_thumbs"),
+        File(context.cacheDir, "video_prep/thumbs"),
         File(context.filesDir, "photo_posts"),
         File(context.filesDir, "images/incoming"),
         File(context.filesDir, "images/outgoing"),

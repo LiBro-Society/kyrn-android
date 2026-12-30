@@ -1,11 +1,13 @@
 package app.kyrn.service
 
 import android.Manifest
+import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.location.LocationManager
 import android.os.Build
+import android.os.PowerManager
 import androidx.core.content.ContextCompat
 import app.kyrn.shell.NearbyRadio
 import app.kyrn.shell.NearbyRadioLogic
@@ -13,14 +15,11 @@ import app.kyrn.shell.NearbyRadioState
 
 enum class RadioStatus {
     ENABLED,
+    TURNING_ON,
     DISABLED,
     NOT_SUPPORTED
 }
 
-/**
- * Clean-room permission and radio-readiness helper (pure MPL-2.0).
- * Replaces the legacy `app.kyrn.onboarding.*` package.
- */
 object PermissionController {
     fun requiredBlePermissions(sdkInt: Int = Build.VERSION.SDK_INT): List<String> =
         if (sdkInt >= Build.VERSION_CODES.S) {
@@ -68,10 +67,14 @@ object PermissionController {
         val adapter = runCatching {
             (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
         }.getOrNull() ?: return RadioStatus.NOT_SUPPORTED
-        return if (runCatching { adapter.isEnabled }.getOrDefault(false)) {
-            RadioStatus.ENABLED
-        } else {
-            RadioStatus.DISABLED
+        val adapterState = runCatching { adapter.state }.getOrNull()
+        return when {
+            adapterState == BluetoothAdapter.STATE_ON -> RadioStatus.ENABLED
+            adapterState == BluetoothAdapter.STATE_TURNING_ON -> RadioStatus.TURNING_ON
+            adapterState == BluetoothAdapter.STATE_OFF ||
+                adapterState == BluetoothAdapter.STATE_TURNING_OFF -> RadioStatus.DISABLED
+            runCatching { adapter.isEnabled }.getOrDefault(false) -> RadioStatus.ENABLED
+            else -> RadioStatus.DISABLED
         }
     }
 
@@ -81,15 +84,41 @@ object PermissionController {
         return runCatching { lm.isLocationEnabled }.getOrDefault(false)
     }
 
-    fun publishRadioState(context: Context, bleRequired: Boolean = true): NearbyRadioState {
+    fun isBatteryUnrestricted(context: Context): Boolean {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+        return runCatching { pm.isIgnoringBatteryOptimizations(context.packageName) }.getOrDefault(true)
+    }
+
+    data class RadioSnapshot(
+        val status: RadioStatus,
+        val hasBlePermissions: Boolean,
+        val locationSatisfied: Boolean,
+        val userStopped: Boolean,
+        val uiState: NearbyRadioState
+    )
+
+    fun snapshotAndPublish(context: Context, bleRequired: Boolean = true): RadioSnapshot {
         val status = radioStatus(context)
-        val granted = hasRequiredBlePermissions(context) && isLocationServiceSatisfied(context)
+        val hasBle = hasRequiredBlePermissions(context)
+        val locationOk = isLocationServiceSatisfied(context)
+        val stopped = SyncForegroundService.userStoppedNearby
         val state = NearbyRadioLogic.state(
             bleRequired = bleRequired,
-            permissionsGranted = granted,
-            status = status
+            permissionsGranted = hasBle,
+            status = status,
+            locationSatisfied = locationOk,
+            userStopped = stopped
         )
         NearbyRadio.state.value = state
-        return state
+        return RadioSnapshot(
+            status = status,
+            hasBlePermissions = hasBle,
+            locationSatisfied = locationOk,
+            userStopped = stopped,
+            uiState = state
+        )
     }
+
+    fun publishRadioState(context: Context, bleRequired: Boolean = true): NearbyRadioState =
+        snapshotAndPublish(context, bleRequired).uiState
 }

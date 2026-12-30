@@ -2,16 +2,26 @@ package app.kyrn.service
 
 import android.Manifest
 import android.app.Application
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
 import android.content.Context
+import android.content.pm.PackageManager
 import android.location.LocationManager
 import android.os.Build
+import android.os.PowerManager
 import androidx.test.core.app.ApplicationProvider
 import app.kyrn.identity.IdentityVault
 import app.kyrn.identity.KeyStoreVault
 import app.kyrn.identity.VaultKekProvider
+import app.kyrn.link.ble.LinkController
+import app.kyrn.link.crypto.LinkCryptoConstants
+import app.kyrn.link.crypto.VerifiedNearbyPeer
 import app.kyrn.nostr.NostrIdentity
 import app.kyrn.nostr.NostrKeyCrypto
 import app.kyrn.services.VerifiedAccountBindings
+import app.kyrn.shell.NearbyBatteryHintPrefs
+import app.kyrn.shell.NearbyRadio
+import app.kyrn.shell.NearbyRadioState
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -74,6 +84,10 @@ class PermissionControllerTest {
 
     @After
     fun tearDown() {
+        SyncForegroundService.userStoppedNearby = false
+        NearbyRadio.state.value = NearbyRadioState.READY
+        NearbyRadio.batteryUnrestricted.value = true
+        NearbyBatteryHintPrefs.clear(app)
         VerifiedAccountBindings.resetForTest(null)
     }
 
@@ -109,6 +123,76 @@ class PermissionControllerTest {
 
         shadowLm.setLocationEnabled(true)
         assertTrue(PermissionController.isLocationServiceSatisfied(app, Build.VERSION_CODES.Q))
+    }
+
+    @Test
+    fun `isBatteryUnrestricted reflects PowerManager and NearbyBatteryHintPrefs clears cleanly`() {
+        val pm = app.getSystemService(Context.POWER_SERVICE) as PowerManager
+        val shadowPm = Shadows.shadowOf(pm)
+        shadowPm.setIgnoringBatteryOptimizations(app.packageName, false)
+        assertFalse(PermissionController.isBatteryUnrestricted(app))
+
+        shadowPm.setIgnoringBatteryOptimizations(app.packageName, true)
+        assertTrue(PermissionController.isBatteryUnrestricted(app))
+
+        assertFalse(NearbyBatteryHintPrefs.isDismissed(app))
+        NearbyBatteryHintPrefs.dismiss(app)
+        assertTrue(NearbyBatteryHintPrefs.isDismissed(app))
+        NearbyBatteryHintPrefs.clear(app)
+        assertFalse(NearbyBatteryHintPrefs.isDismissed(app))
+    }
+
+    @Test
+    fun `radioStatus distinguishes TURNING_ON and publishRadioState respects userStoppedNearby`() {
+        Shadows.shadowOf(app.packageManager).setSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE, true)
+        val bm = app.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
+        val shadowAdapter = Shadows.shadowOf(bm.adapter)
+
+        shadowAdapter.setState(BluetoothAdapter.STATE_TURNING_ON)
+        assertEquals(RadioStatus.TURNING_ON, PermissionController.radioStatus(app))
+
+        shadowAdapter.setState(BluetoothAdapter.STATE_TURNING_OFF)
+        assertEquals(RadioStatus.DISABLED, PermissionController.radioStatus(app))
+
+        shadowAdapter.setState(BluetoothAdapter.STATE_ON)
+        assertEquals(RadioStatus.ENABLED, PermissionController.radioStatus(app))
+
+        shadowAdapter.setState(BluetoothAdapter.STATE_OFF)
+        assertEquals(RadioStatus.DISABLED, PermissionController.radioStatus(app))
+
+        Shadows.shadowOf(app).grantPermissions(
+            Manifest.permission.BLUETOOTH_SCAN,
+            Manifest.permission.BLUETOOTH_ADVERTISE,
+            Manifest.permission.BLUETOOTH_CONNECT
+        )
+        shadowAdapter.setState(BluetoothAdapter.STATE_ON)
+        val stopEpoch = SyncForegroundService.markUserStoppedAndCaptureEpoch()
+        assertEquals(NearbyRadioState.STOPPED_BY_USER, PermissionController.publishRadioState(app))
+        assertEquals(NearbyRadioState.STOPPED_BY_USER, NearbyRadio.state.value)
+
+        SyncForegroundService.markUserResumed()
+        assertFalse(SyncForegroundService.stopIfEpochMatches(app, stopEpoch, byUser = true))
+        assertFalse(SyncForegroundService.userStoppedNearby)
+        assertEquals(NearbyRadioState.READY, PermissionController.publishRadioState(app))
+    }
+
+    @Test
+    fun `LinkController stop clears stale verified peers and refreshVerifiedPeers stays empty while stopped`() {
+        val controller = LinkController(context = app, signerProvider = { null })
+        var lastCallbackPeers: List<VerifiedNearbyPeer>? = null
+        controller.onVerifiedPeersChanged = { lastCallbackPeers = it }
+        controller.peerRegistry.register(
+            accountPubkeyHex = "11".repeat(32),
+            capabilities = LinkCryptoConstants.CAP_GATEWAY_ONLINE,
+            nickname = "Alice"
+        )
+        controller.refreshVerifiedPeers()
+        assertTrue(controller.verifiedPeers.value.isEmpty())
+
+        controller.onBluetoothDisabled()
+        assertTrue(controller.verifiedPeers.value.isEmpty())
+        assertTrue(controller.peerRegistry.activePeers().isEmpty())
+        assertEquals(emptyList<VerifiedNearbyPeer>(), lastCallbackPeers)
     }
 
     @Test

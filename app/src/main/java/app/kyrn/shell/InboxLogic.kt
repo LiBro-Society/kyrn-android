@@ -101,9 +101,17 @@ object InboxLogic {
         else -> OutStatus.WAITING
     }
 
-    fun preview(conv: MergedConversation, photoLabel: String = "Photo"): String {
+    fun preview(
+        conv: MergedConversation,
+        photoLabel: String = "Photo",
+        videoLabel: String = "Video"
+    ): String {
         val last = conv.messages.lastOrNull() ?: return ""
         if (last.localImagePath != null) return photoLabel
+        val media = app.kyrn.feed.media.NoteMediaExtractor.extract(last.text)
+        if (media.text.isNotBlank()) return media.text
+        if (media.video != null) return videoLabel
+        if (media.pictures.isNotEmpty()) return photoLabel
         return last.text
     }
 }

@@ -26,6 +26,7 @@ import app.kyrn.board.BoardService
 import app.kyrn.circles.CircleService
 import app.kyrn.features.media.MediaHelper
 import app.kyrn.feed.media.PictureLoader
+import app.kyrn.feed.media.YouTubePlayerCleanup
 import app.kyrn.gateway.GatewayService
 import app.kyrn.kaspa.KaspaPreferenceManager
 import app.kyrn.kaspa.KaspaWalletRuntime
@@ -58,6 +59,8 @@ import app.kyrn.nostr.RelayListStore
 import app.kyrn.shell.AlertsSeen as KyrnShellAlertsSeen
 import app.kyrn.shell.ChatPaymentStore
 import app.kyrn.shell.InboxPrefs
+import app.kyrn.shell.NearbyBatteryHintPrefs
+import app.kyrn.swap.SwapTradeStore
 import app.kyrn.services.SimpleSpamGuard
 import app.kyrn.services.BlockedPeerStore
 import app.kyrn.service.KyrnNotifier
@@ -725,6 +728,7 @@ object FeedAccount {
                         KaspaPreferenceManager.wipe(app)
                         ChatPaymentStore.clearOtherOwners(app, pub)
                         CircleService.clearOtherOwners(app, pub)
+                        SwapTradeStore.getInstance(app).clearOtherOwners(pub)
                         val restoredWalletAddr = walletAddress(app)
                         val restoredBaseAddr = ProfileMetadata.parseValidBaseAddress(BaseWalletRuntime.baseAddress(app))
                         val priorBaseAddr = ProfileMetadata.parseValidBaseAddress(priorVerifiedRestoredProfile?.baseAddress)
@@ -738,6 +742,7 @@ object FeedAccount {
                         }
                     } catch (_: Exception) { }
                     try { FeedNetwork.onAccountChanged(app) } catch (_: Exception) { }
+                    try { KyrnServicesAppStateStore.reloadConversationPersistence(app) } catch (_: Exception) { }
                     try { OnlineDmService.resetSubscriptions() } catch (_: Exception) { }
                     try { KaspaWalletRuntime.reloadAfterRestore(app) } catch (_: Exception) { }
                     try { BaseWalletRuntime.reloadAfterRestore(app) } catch (_: Exception) { }
@@ -968,7 +973,9 @@ object FeedAccount {
         try { KaspaPreferenceManager.wipe(app) } catch (_: Exception) { }
         try { ChatPaymentStore.clearOtherOwners(app, pub) } catch (_: Exception) { }
         try { CircleService.clearOtherOwners(app, pub) } catch (_: Exception) { }
+        try { SwapTradeStore.getInstance(app).clearOtherOwners(pub) } catch (_: Exception) { }
         try { FeedNetwork.onAccountChanged(app) } catch (_: Exception) { }
+        try { KyrnServicesAppStateStore.reloadConversationPersistence(app) } catch (_: Exception) { }
         try { OnlineDmService.resetSubscriptions() } catch (_: Exception) { }
         try { KaspaWalletRuntime.reloadIfInitialized() } catch (_: Exception) { }
         try {
@@ -1427,6 +1434,11 @@ object FeedAccount {
                     }
                     try { CircleService.wipe(app) } catch (_: Exception) { ok = false }
                     try {
+                        if (!SwapTradeStore.wipe(app)) ok = false
+                    } catch (_: Exception) {
+                        ok = false
+                    }
+                    try {
                         if (!KaspaWalletRuntime.wipe(app)) ok = false
                     } catch (_: Exception) {
                         ok = false
@@ -1438,6 +1450,7 @@ object FeedAccount {
                     }
                     try { FeedDatabase.getInstance(app).wipeAll() } catch (_: Exception) { ok = false }
                     try { KyrnShellAlertsSeen.clear(app) } catch (_: Exception) { }
+                    try { NearbyBatteryHintPrefs.clear(app) } catch (_: Exception) { }
                     try { CrashReporter.dismiss(app) } catch (_: Exception) { }
                     try {
                         app.getSharedPreferences("peer_availability_notifications", Context.MODE_PRIVATE)
@@ -1479,7 +1492,12 @@ object FeedAccount {
             try { ContactVerification.clearCache() } catch (_: Exception) { }
 
             try {
-                if (!KyrnServicesAppStateStore.panicClearPrivateConversations(app)) {
+                val clearedConversations = if (preserveAccountPubkey != null) {
+                    KyrnServicesAppStateStore.clearPrivateConversationsForOtherOwners(app, preserveAccountPubkey)
+                } else {
+                    KyrnServicesAppStateStore.panicClearPrivateConversations(app)
+                }
+                if (!clearedConversations) {
                     allCleared = false
                 }
                 KyrnServicesAppStateStore.clear()
@@ -1571,6 +1589,9 @@ object FeedAccount {
             try { KyrnNotifier.clearAllForAccountReset(app) } catch (_: Exception) { }
             try { NostrIdentityBridge.clearAllAssociations(app) } catch (_: Exception) { }
             try { KyrnShellAlertsSeen.clear(app) } catch (_: Exception) { }
+            try { NearbyBatteryHintPrefs.clear(app) } catch (_: Exception) { }
+            try { StarterPacks.clearCache(app) } catch (_: Exception) { }
+            try { YouTubePlayerCleanup.wipeAll(app) } catch (_: Exception) { }
             try { InboxPrefs.wipe(app) } catch (_: Exception) { }
             try { CrashReporter.dismiss(app) } catch (_: Exception) { }
             try {

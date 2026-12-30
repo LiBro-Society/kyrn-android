@@ -22,9 +22,9 @@ Kyrn is a free, open-source social app for Android. Open it and start using your
 ## What you get
 
 ### A feed that stays yours
-- Browse Following, an on-device For You feed that learns what you like right on your phone without sending your activity to any server, and private Circles for close groups of friends.
-- Publish posts, replies, quotes, and photos over the open Nostr network. No company controls your followers or can shadowban your account.
-- Photos upload to open media servers (Blossom) with location and camera details (EXIF data) stripped automatically.
+- Browse your Following feed, a For You feed ranked on your phone (your activity never leaves it), and private Circles for close friends.
+- Publish posts, replies, quotes, photos, and videos over the open Nostr network. No company controls your followers or can shadowban your account.
+- Photos and videos upload to open media servers (Blossom) with location and camera details stripped automatically.
 
 ### Works even with no signal
 - Stay connected at concerts, on flights, or during outages using direct Bluetooth with nearby Kyrn phones.
@@ -32,12 +32,13 @@ Kyrn is a free, open-source social app for Android. Open it and start using your
 - Nearby phones that have internet can pass encrypted messages, posts, and payments along automatically. A relaying phone cannot read your messages or alter a payment.
 
 ### 1-tap tips and direct payments
-- Tip posts or pay friends straight from your phone in USDC or ETH on Base, or KAS on Kaspa. Creators keep 100% with no platform cut or bank middleman.
+- Tip posts or pay friends straight from your phone in USDC or ETH on Base, or KAS on Kaspa. Kyrn takes no cut and no bank sits in between; only the normal network fee applies.
+- Fund your Base address (USDC or ETH) from other coins (such as BTC, SOL, USDC on Solana, ETH on Ethereum, ZEC, or DOGE) directly from the Base Receive screen using deposit quotes from NEAR Intents. You send from another wallet, and Kyrn never holds the funds.
 - Your keys stay on your device. One 24-word recovery phrase backs up both wallets, and you can export a password-encrypted backup file for your account and wallet anytime.
 - Offline Kaspa payments travel over Bluetooth to a nearby online Kyrn phone to be sent to the network. Your spendable balance updates once your own phone reconnects and confirms the payment.
 
 ### Private by default
-- Direct messages, Circles, and nearby Bluetooth connections use end-to-end post-quantum encryption. See [SECURITY.md](SECURITY.md) for cryptographic details.
+- Direct messages and Circles between Kyrn users, and nearby Bluetooth connections, use end-to-end post-quantum encryption. Messages to people on other Nostr clients use standard NIP-17 (NIP-44 v2) encryption. See [SECURITY.md](SECURITY.md) for cryptographic details.
 - Optional built-in Tor mode (off by default) is available in Settings if you want all online traffic routed strictly through Tor, without ever falling back to a regular connection. Local Bluetooth sync always stays local.
 - Clear all local app data quickly by triple-tapping the Kyrn mark at the top of the Nearby screen (it asks to confirm first), or remove your account anytime in Settings.
 - Kyrn includes no analytics, crash reporting, or ads, and no server holds your account or funds.
@@ -58,7 +59,7 @@ Release APKs are built twice from scratch in CI, verified byte-for-byte reproduc
 Verify the published checksums and GitHub attestations for a release:
 
 ```bash
-tools/reproducible-builds/verify-github-release.sh v1.2.0 --no-rebuild
+tools/reproducible-builds/verify-github-release.sh v1.2.1 --no-rebuild
 ```
 
 See [docs/reproducible-builds.md](docs/reproducible-builds.md) for full verification steps and local container rebuilds.
@@ -73,7 +74,7 @@ See [docs/reproducible-builds.md](docs/reproducible-builds.md) for full verifica
 | Permission | Why Kyrn asks for it |
 | --- | --- |
 | Nearby devices / Bluetooth | Direct offline messaging and nearby feed sync. |
-| Location (Android 10-11 only) | Required by Android 10-11 for Bluetooth LE scanning. Kyrn never reads or sends your location. |
+| Location (Android 10-11 only) | Required by Android 10-11 for Bluetooth LE scanning. Kyrn never reads your GPS or device location; regional starter packs use only your timezone and locale settings. |
 | Camera (optional) | Scanning QR codes. |
 | Notifications | Message, payment, and active nearby sync notifications. |
 

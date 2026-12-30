@@ -4,9 +4,13 @@
     <string name="l2_close">Close</string>
     <string name="l2_kas">$KAS</string>
     <string name="l2_amount_kas">%1$s $KAS</string>
-    <string name="l2_offline_signed_online">No internet. It’s signed here and sends when you’re online.</string>
+    <string name="l2_offline_signed_online">No internet. Signed here and sends via nearby or once online.</string>
     <string name="l2_offline_handed_nearby">No internet. It will go out as soon as it can.</string>
     <string name="l2_offline_bluetooth_off">No internet. Turn on Bluetooth to send $KAS offline.</string>
+    <string name="l2_offline_nearby_off">No internet. Turn on Nearby to send $KAS offline.</string>
+    <string name="l2_offline_location_off">No internet. Turn on Location for Bluetooth to send $KAS offline.</string>
+    <string name="l2_offline_needs_permission">No internet. Allow Bluetooth to send $KAS offline.</string>
+    <string name="l2_offline_not_supported">No internet. This phone has no Bluetooth, so sending $KAS needs internet.</string>
     <string name="l2_base_needs_internet">USDC and ETH need internet</string>
     <string name="l2_usdc_needs_internet">USDC needs internet</string>
     <string name="l2_eth_needs_internet">ETH needs internet</string>
@@ -62,7 +66,7 @@
     <string name="l2_status_on_its_way">Sending…</string>
     <string name="l2_status_waiting">Queued offline</string>
 
-    <string name="l2_pay_queued">Signed · sends when you’re online</string>
+    <string name="l2_pay_queued">Signed · sends via nearby or online</string>
     <string name="l2_pay_handed">Sent offline</string>
     <string name="l2_pay_sent">Sent · waiting for the network</string>
     <string name="l2_pay_accepted">Accepted</string>
@@ -74,12 +78,13 @@
     <string name="l2_nearby_setup_title">Stay connected without internet</string>
     <string name="l2_nearby_setup_text">Keep posting, messaging and tipping, even when there\'s no signal.</string>
     <string name="l2_nearby_turn_on">Turn on Nearby</string>
-    <string name="l2_nearby_setup_note">Android will ask once to let the app find nearby devices. No location is used.</string>
+    <string name="l2_nearby_setup_note">Android will ask once to let the app find nearby devices. Your location is never tracked.</string>
     <string name="l2_hub_online_title">Nearby is on</string>
     <string name="l2_hub_online_text">You\'re online.</string>
-    <string name="l2_hub_offline_title">No internet here</string>
-    <string name="l2_hub_gateway_text">Still connected through a phone nearby</string>
-    <string name="l2_hub_alone_text">You\'re offline. Everything will go out when you\'re back online.</string>
+    <string name="l2_hub_offline_title">Offline · Nearby active</string>
+    <string name="l2_hub_gateway_text">Connected through a phone nearby.</string>
+    <string name="l2_hub_peers_text">Connected to people nearby over Bluetooth. Syncs online when a phone has internet.</string>
+    <string name="l2_hub_alone_text">Ready to sync with people nearby over Bluetooth, and online once connected.</string>
     <string name="l2_people_nearby">People nearby</string>
     <string name="l2_person_verified">Verified</string>
 
@@ -102,7 +107,7 @@
     <string name="l2_pay_step_in_seen">Seen by the network</string>
     <string name="l2_pay_step_accepted">Accepted</string>
     <string name="l2_pay_step_confirmed">Confirmed</string>
-    <string name="l2_pay_note_queued">Waiting for internet. It goes out by itself.</string>
+    <string name="l2_pay_note_queued">Signed on this phone. Broadcasts through a nearby online phone or once you’re back online.</string>
     <string name="l2_pay_note_handed">It\'s on its way and may already be sent. No need to send it again.</string>
     <string name="l2_pay_failed_title">Didn’t go through.</string>
     <string name="l2_pay_failed_text">The coins it used were already spent elsewhere. Nothing left your wallet.</string>

@@ -279,8 +279,8 @@ fun ShellTipSheetOverlay() {
     val globalSending by WalletSendScope.isSending.collectAsState()
     val inFlightTipPostIds by WalletSendScope.inFlightTipPostIds.collectAsState()
     val online = rememberIsOnline()
-    val nearbyGateway = rememberNearbyGateway(active = !online)
     val nearbyRadioState by NearbyRadio.state.collectAsState()
+    val nearbyGateway = rememberNearbyGateway(active = !online && nearbyRadioState.isReady)
 
     val baseWallet = rememberBaseWalletHandle()
     val baseEngine = baseWallet.engine
@@ -780,7 +780,7 @@ fun ShellTipSheetOverlay() {
                     WalletHostLogic.offlineNote(
                         online = online,
                         nearbyGateway = nearbyGateway,
-                        bluetoothOff = nearbyRadioState == NearbyRadioState.BLUETOOTH_OFF
+                        radioState = nearbyRadioState
                     )
                 } else {
                     OfflineNote.NONE
@@ -1260,7 +1260,8 @@ fun ShellTipSheetOverlay() {
                             val amt = parsedKasAmount ?: 100_000_000L
                             CurrentKaspaTipSender.send(context, KaspaTipRequest(destKasAddress, amt))
                             ShellTipSheet.close()
-                        }
+                        },
+                        onFixRadio = { NearbyRadio.onFix?.invoke() }
                     )
                 )
             }

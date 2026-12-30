@@ -59,6 +59,21 @@ object InboxPrefs {
         }
     }
 
+    fun remove(context: Context, keys: Collection<String>) {
+        val drop = keys.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+        if (drop.isEmpty()) return
+        val nextMem = _accepted.value.filterNot { it.trim().lowercase() in drop }.toSet()
+        _accepted.value = nextMem
+        try {
+            val prefs = KyrnPrefs.shell(context)
+            val stored = prefs.getStringSet(KEY, emptySet()).orEmpty()
+            val next = stored.filterNot { it.trim().lowercase() in drop }.toSet()
+            _accepted.value = next
+            prefs.edit().putStringSet(KEY, next).apply()
+        } catch (_: Exception) {
+        }
+    }
+
     fun wipe(context: Context): Boolean {
         _accepted.value = emptySet()
         return try {
@@ -171,7 +186,7 @@ internal fun chatPaymentInboxInputs(
         ?.takeIf { KaspaAddress.isValid(it) }
     return entries
         .asSequence()
-        .filter { it.matchesOwner(normOwner) }
+        .filter { !it.hiddenInChat && it.matchesOwner(normOwner) }
         .groupBy { it.peerPubkey.trim().lowercase() }
         .mapNotNull { (peer, list) ->
             if (!HEX64.matches(peer)) return@mapNotNull null
@@ -239,7 +254,7 @@ internal fun baseChatPaymentInboxInputs(
     if (normOwner.isEmpty()) return emptyList()
     return entries
         .asSequence()
-        .filter { it.matchesOwner(normOwner) }
+        .filter { !it.hiddenInChat && it.matchesOwner(normOwner) }
         .groupBy { it.peerPubkey.trim().lowercase() }
         .mapNotNull { (peer, list) ->
             if (!HEX64.matches(peer)) return@mapNotNull null
@@ -369,10 +384,10 @@ internal fun computeInbox(vm: AppCoordinator): InboxState {
             input.accountPubkey?.trim()?.lowercase()?.takeIf { input.messages.any { m -> m.fromMe } }
         }
         val outgoingPeers = paymentEntries.mapNotNullTo(HashSet()) { entry ->
-            entry.peerPubkey.trim().lowercase().takeIf { entry.outgoing && entry.matchesOwner(ownPubkey) }
+            entry.peerPubkey.trim().lowercase().takeIf { entry.outgoing && !entry.hiddenInChat && entry.matchesOwner(ownPubkey) }
         }
         basePaymentEntries.forEach { entry ->
-            if (entry.outgoing && entry.matchesOwner(ownPubkey)) {
+            if (entry.outgoing && !entry.hiddenInChat && entry.matchesOwner(ownPubkey)) {
                 outgoingPeers.add(entry.peerPubkey.trim().lowercase())
             }
         }

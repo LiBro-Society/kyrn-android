@@ -93,8 +93,11 @@ object VideoThumbnailPolicy {
 
         if (!canExtract(autoLoadPictures, dataSaverActive, torReady)) return VideoThumbnailPlan.Skip
 
-        val video = videoUrl?.trim()?.takeIf { isAllowedUrl(it, allowInsecureForTests) && !isHlsPlaylist(it) }
-            ?: return VideoThumbnailPlan.Skip
+        val video = videoUrl?.trim()?.takeIf {
+            isAllowedUrl(it, allowInsecureForTests) &&
+                !isHlsPlaylist(it) &&
+                YouTubeUrlParser.parse(it) == null
+        } ?: return VideoThumbnailPlan.Skip
         return VideoThumbnailPlan.Extract(video)
     }
 
@@ -235,7 +238,18 @@ internal object AndroidVideoFrameExtractor : VideoFrameExtractor {
             if (frame != null) return frame
         }
         if (startOnly) return null
-        return runCatching { retriever.getFrameAtTime(-1L) }.getOrNull()
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                retriever.getScaledFrameAtTime(
+                    -1L,
+                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                    maxWidthPx,
+                    maxHeightPx
+                )
+            } else {
+                retriever.getFrameAtTime(-1L)
+            }
+        }.getOrNull()
     }
 }
 
@@ -305,6 +319,7 @@ internal class VideoThumbnailLoader(
         val trimmed = videoUrl.trim()
         if (!VideoThumbnailPolicy.isAllowedUrl(trimmed, allowInsecureForTests)) return null
         if (VideoThumbnailPolicy.isHlsPlaylist(trimmed)) return null
+        if (YouTubeUrlParser.parse(trimmed) != null) return null
         return memoryCache[VideoThumbnailCacheKey.forUrl(trimmed)]
     }
 
@@ -344,6 +359,7 @@ internal class VideoThumbnailLoader(
         val trimmed = videoUrl.trim()
         if (!VideoThumbnailPolicy.isAllowedUrl(trimmed, allowInsecureForTests)) return null
         if (VideoThumbnailPolicy.isHlsPlaylist(trimmed)) return null
+        if (YouTubeUrlParser.parse(trimmed) != null) return null
         val key = VideoThumbnailCacheKey.forUrl(trimmed)
 
         memoryCache[key]?.let { cached ->

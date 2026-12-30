@@ -231,4 +231,147 @@ class EnvelopeQueueTest {
         assertEquals(EnqueueOutcome.INSERTED, q.enqueueLocalResult(relayPost, t0, isLocal = false))
         assertEquals(1, triggered)
     }
+
+    @Test
+    fun rollingAuthorPostCapEvictsOldestPartitionsBoardAndIgnoresDownlinks() {
+        val q = newQueue()
+        val author = "bb".repeat(32)
+
+        fun postEnv(
+            seed: Int,
+            createdAt: Long,
+            isBoard: Boolean = false,
+            noReGossip: Boolean = false,
+            targetPeerId: String? = null
+        ): StoredEnvelope {
+            val body = ByteArray(64) { ((seed * 17 + it) and 0xFF).toByte() }
+            return StoredEnvelope(
+                envType = LinkEnvelope.ENV_NEARBY_POST_KIND1,
+                envId = LinkEnvelope.computeEnvelopeId(LinkEnvelope.ENV_NEARBY_POST_KIND1, body),
+                priority = EnvelopePriority.TIER_2,
+                createdAtSec = createdAt,
+                expiresAtSec = createdAt + 86_400L,
+                body = body,
+                authorPubkeyHex = author,
+                isBoardPost = isBoard,
+                noReGossip = noReGossip,
+                targetPeerId = targetPeerId
+            )
+        }
+
+        val nearbyPosts = (1..5).map { i -> postEnv(i, t0 + i * 10L, isBoard = false) }
+        val boardPosts = (1..5).map { i -> postEnv(100 + i, t0 + i * 10L, isBoard = true) }
+        val downlinkCache = postEnv(201, t0 + 10L, isBoard = false, noReGossip = true)
+        val directedDownlink = postEnv(202, t0 + 10L, isBoard = false, targetPeerId = "peer1")
+
+        nearbyPosts.forEach { assertTrue(q.enqueueLocal(it, t0 + 60L)) }
+        boardPosts.forEach { assertTrue(q.enqueueLocal(it, t0 + 60L)) }
+        assertEquals(EnqueueOutcome.INSERTED, q.enqueueLocalResult(downlinkCache, t0 + 60L, isLocal = false))
+        assertEquals(EnqueueOutcome.INSERTED, q.enqueueLocalResult(directedDownlink, t0 + 60L, isLocal = false))
+        assertEquals(12, q.count(t0 + 60L))
+
+        val sixthNearby = postEnv(6, t0 + 70L, isBoard = false)
+        assertTrue(q.enqueueLocal(sixthNearby, t0 + 70L))
+        assertFalse(q.containsId(nearbyPosts[0].envId, t0 + 70L))
+        assertTrue(q.containsId(sixthNearby.envId, t0 + 70L))
+        assertTrue(q.containsId(boardPosts[0].envId, t0 + 70L))
+        assertTrue(q.containsId(downlinkCache.envId, t0 + 70L))
+        assertTrue(q.containsId(directedDownlink.envId, t0 + 70L))
+
+        val staleRemote = postEnv(7, t0 + 15L, isBoard = false)
+        val sStale = q.openStagingSession(t0 + 80L)
+        assertEquals(StageOutcome.STAGED, sStale.stage(staleRemote, t0 + 80L))
+        val staleFlush = q.flushSession(sStale, t0 + 80L)
+        assertEquals(0, staleFlush.flushedCount)
+        assertEquals(1, staleFlush.rejectedCount)
+        assertTrue(q.containsId(nearbyPosts[1].envId, t0 + 80L))
+
+        val newerRemote = postEnv(8, t0 + 80L, isBoard = false)
+        val sNewer = q.openStagingSession(t0 + 80L)
+        assertEquals(StageOutcome.STAGED, sNewer.stage(newerRemote, t0 + 80L))
+        val newerFlush = q.flushSession(sNewer, t0 + 80L)
+        assertEquals(1, newerFlush.flushedCount)
+        assertFalse(q.containsId(nearbyPosts[1].envId, t0 + 80L))
+        assertTrue(q.containsId(newerRemote.envId, t0 + 80L))
+
+        val author2 = "cc".repeat(32)
+        val sBurst = q.openStagingSession(t0 + 200L)
+        val burstOld = (1..5).map { i ->
+            val body = ByteArray(64) { idx ->
+                when (idx) {
+                    0 -> 0xEE.toByte()
+                    1 -> i.toByte()
+                    else -> ((idx * 13 + i) and 0xFF).toByte()
+                }
+            }
+            StoredEnvelope(
+                envType = LinkEnvelope.ENV_NEARBY_POST_KIND1,
+                envId = LinkEnvelope.computeEnvelopeId(LinkEnvelope.ENV_NEARBY_POST_KIND1, body),
+                priority = EnvelopePriority.TIER_2,
+                createdAtSec = t0 + i * 5L,
+                expiresAtSec = t0 + 86_400L,
+                body = body,
+                authorPubkeyHex = author2.uppercase(),
+                targetPeerId = "   "
+            )
+        }
+        burstOld.forEach { assertEquals(StageOutcome.STAGED, sBurst.stage(it, t0 + 200L)) }
+        val burstNewest = StoredEnvelope(
+            envType = LinkEnvelope.ENV_NEARBY_POST_KIND1,
+            envId = LinkEnvelope.computeEnvelopeId(LinkEnvelope.ENV_NEARBY_POST_KIND1, ByteArray(64) { 0x5A }),
+            priority = EnvelopePriority.TIER_2,
+            createdAtSec = t0 + 180L,
+            expiresAtSec = t0 + 86_400L,
+            body = ByteArray(64) { 0x5A },
+            authorPubkeyHex = author2,
+            targetPeerId = ""
+        )
+        assertEquals(StageOutcome.STAGED, sBurst.stage(burstNewest, t0 + 200L))
+        val burstFlush = q.flushSession(sBurst, t0 + 200L)
+        assertEquals(5, burstFlush.flushedCount)
+        assertTrue(q.containsId(burstNewest.envId, t0 + 200L))
+        assertFalse(q.containsId(burstOld[0].envId, t0 + 200L))
+
+        val qSmall = newQueue(maxEnvelopes = 3)
+        val localPost1 = postEnv(401, t0 + 10L)
+        val localPost2 = postEnv(402, t0 + 20L)
+        val localPost3 = postEnv(403, t0 + 30L)
+        assertTrue(qSmall.enqueueLocal(localPost1, t0 + 40L))
+        assertTrue(qSmall.enqueueLocal(localPost2, t0 + 40L))
+        assertTrue(qSmall.enqueueLocal(localPost3, t0 + 40L))
+        val remoteDownlink = postEnv(404, t0 + 40L, noReGossip = true)
+        assertEquals(EnqueueOutcome.REJECTED, qSmall.enqueueLocalResult(remoteDownlink, t0 + 40L, isLocal = false))
+        assertTrue(qSmall.containsId(localPost1.envId, t0 + 40L))
+        assertTrue(qSmall.containsId(localPost2.envId, t0 + 40L))
+        assertTrue(qSmall.containsId(localPost3.envId, t0 + 40L))
+    }
+
+    @Test
+    fun listOfferedIdsReservesFairTierQuotasSoTier1DmsNeverStarveTier2Posts() {
+        val q = newQueue()
+        val t0Envs = (1..10).map { i ->
+            env(LinkEnvelope.ENV_KASPA_HANDOFF_OR_RECEIPT, EnvelopePriority.TIER_0, 1000 + i)
+        }
+        val t1Envs = (1..80).map { i ->
+            env(LinkEnvelope.ENV_GIFT_WRAP_1059, EnvelopePriority.TIER_1, 2000 + i)
+        }
+        val t2Envs = (1..4).map { i ->
+            env(LinkEnvelope.ENV_NEARBY_POST_KIND1, EnvelopePriority.TIER_2, 3000 + i, authorHex = "dd".repeat(32))
+        }
+        t0Envs.forEach { assertTrue(q.enqueueLocal(it, t0)) }
+        t1Envs.forEach { assertTrue(q.enqueueLocal(it, t0)) }
+        t2Envs.forEach { assertTrue(q.enqueueLocal(it, t0)) }
+
+        val offered = q.listOfferedIds(LinkFrameCodec.MAX_ID_COUNT, t0)
+        assertEquals(LinkFrameCodec.MAX_ID_COUNT, offered.size)
+        val offeredHex = offered.mapTo(HashSet()) { it.joinToString("") { b -> "%02x".format(b) } }
+
+        t2Envs.forEach { post ->
+            assertTrue("Tier 2 feed post must never be starved from HAVE", post.envIdHex in offeredHex)
+        }
+        t0Envs.forEach { item ->
+            assertTrue(item.envIdHex in offeredHex)
+        }
+        assertTrue(t1Envs.last().envIdHex in offeredHex)
+    }
 }

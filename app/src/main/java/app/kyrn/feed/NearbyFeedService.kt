@@ -2,6 +2,7 @@ package app.kyrn.feed
 
 import android.content.Context
 import app.kyrn.board.BoardLimits
+import app.kyrn.link.sync.EnqueueOutcome
 import app.kyrn.link.sync.EnvelopeQueue
 import app.kyrn.link.sync.LinkEnvelope
 import app.kyrn.link.sync.StoredEnvelope
@@ -40,10 +41,11 @@ class NearbyFeedService(
         val parsed = parseStructurallyValidNote(payload, nowSec) ?: return false
         if (!eventVerifier(parsed)) return false
 
+        val eventTs = minOf(parsed.createdAt.toLong().coerceAtLeast(0L), nowSec)
         val env = LinkEnvelope.fromNearbyEventJson(
             json = json,
             authorPubkeyHex = parsed.pubkey,
-            createdAtSec = nowSec,
+            createdAtSec = eventTs,
             isBoardPost = false,
             isDeletion = false
         )
@@ -169,7 +171,7 @@ class NearbyFeedService(
             val app = context.applicationContext
             return synchronized(this) {
                 shared ?: NearbyFeedService(
-                    enqueueEnvelope = { env -> queue.enqueueLocal(env) },
+                    enqueueEnvelope = { env -> queue.enqueueLocalResult(env) != EnqueueOutcome.REJECTED },
                     onAcceptedEvent = { ev -> FeedNetwork.ingestNearbyPost(app, ev) }
                 ).also { shared = it }
             }

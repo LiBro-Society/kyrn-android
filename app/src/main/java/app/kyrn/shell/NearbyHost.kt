@@ -45,6 +45,7 @@ object NearbyLogic {
         online && helpEnabled && nearbyPhones > 0 -> NearbyStatus.ONLINE_HELPING
         online -> NearbyStatus.ONLINE
         nearbyGateway -> NearbyStatus.OFFLINE_WITH_GATEWAY
+        nearbyPhones > 0 -> NearbyStatus.OFFLINE_PEERS_NEARBY
         else -> NearbyStatus.OFFLINE_ALONE
     }
 
@@ -66,7 +67,11 @@ fun NearbyHost(
     meshReady: Boolean,
     listState: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState()
 ) {
-    if (!meshReady) {
+    val radio by NearbyRadio.state.collectAsState()
+    val batteryUnrestricted by NearbyRadio.batteryUnrestricted.collectAsState()
+    LaunchedEffect(Unit) { NearbyRadio.onRefresh?.invoke() }
+
+    if (radio == NearbyRadioState.NEEDS_PERMISSION) {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
             NearbySetupScreen(
                 state = NearbySetupUiState(),
@@ -75,20 +80,26 @@ fun NearbyHost(
         }
         return
     }
-    LaunchedEffect(Unit) { ShellNavigator.onNearbyOpened?.invoke() }
 
     val context = LocalContext.current
+    var batteryHintDismissed by remember(context) {
+        mutableStateOf(NearbyBatteryHintPrefs.isDismissed(context))
+    }
     val online = rememberIsOnline()
     val connected by vm.connectedPeers.collectAsState()
     val nicknames by vm.peerNicknames.collectAsState()
     val profiles by FeedNetwork.profiles.collectAsState()
     val account by FeedAccount.state.collectAsState()
-    val radio by NearbyRadio.state.collectAsState()
     val me = account.publicKeyHex?.lowercase()
 
     var boundByPeer by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var nearbyGatewayPeer by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(connected) {
+    LaunchedEffect(connected, radio) {
+        if (!radio.isReady) {
+            boundByPeer = emptyMap()
+            nearbyGatewayPeer = null
+            return@LaunchedEffect
+        }
         while (true) {
             boundByPeer = try {
                 GatewayService.shared.verifiedNearbyAccountPeers()
@@ -132,13 +143,19 @@ fun NearbyHost(
                 peopleCount = people.size,
                 people = people,
                 helpNearby = true,
-                radio = radio
+                radio = radio,
+                showBatteryHint = radio.isReady && !batteryUnrestricted && !batteryHintDismissed
             ),
             on = NearbyActions(
                 onOpenPerson = { key ->
                     if (NearbyLogic.opensProfile(key)) openAuthor(key, me) else ShellNavigator.openChat(key)
                 },
-                onFixRadio = { NearbyRadio.onFix?.invoke() }
+                onFixRadio = { NearbyRadio.onFix?.invoke() },
+                onOpenBatterySettings = { NearbyRadio.onOpenBatterySettings?.invoke() },
+                onDismissBatteryHint = {
+                    batteryHintDismissed = true
+                    NearbyBatteryHintPrefs.dismiss(context)
+                }
             ),
             listState = listState,
             headerTrailing = {

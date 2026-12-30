@@ -29,12 +29,19 @@
     <string name="l1_status_nearby">Sent offline</string>
     <string name="l1_status_waiting">Queued offline</string>
     <string name="l1_status_photo">Waiting to upload photo</string>
+    <string name="l1_status_video">Waiting to upload video</string>
+    <string name="l1_video_badge">Video</string>
+    <string name="l1_video_waiting_badge">Waiting to upload</string>
+    <string name="l1_attached_video_desc">Attached video</string>
     <string name="l1_badge_nearby">Nearby</string>
-    <string name="l1_tip_note_queued">Your %1$s $KAS tip is signed and sends when you’re online</string>
+    <string name="l1_tip_note_queued">Your %1$s $KAS tip is signed and sends via nearby or once online</string>
     <string name="l1_tip_note_handed">Your %1$s $KAS tip is on its way</string>
 
     <string name="l1_open_menu">Open menu</string>
     <string name="l1_offline_nearby">Offline · via nearby</string>
+    <string name="l1_offline_peers">Offline · nearby</string>
+    <string name="l1_offline_bt_off">Bluetooth off</string>
+    <string name="l1_offline_nearby_off">Nearby off</string>
     <string name="l1_offline">Offline</string>
     <string name="l1_tab_following">Following</string>
     <string name="l1_tab_for_you">For You</string>
@@ -51,11 +58,18 @@
 
     <string name="l1_cancel">Cancel</string>
     <string name="l1_post_button">Post</string>
-    <string name="l1_note_nearby_phone">No internet. Your post goes out through a phone nearby that has it.</string>
-    <string name="l1_note_offline">No internet. Your post is saved and goes out when you’re online, or when you meet someone who is.</string>
+    <string name="l1_note_nearby_phone">No internet. Shares nearby over Bluetooth and goes online through a nearby phone.</string>
+    <string name="l1_note_offline">No internet. Shares with people nearby over Bluetooth, and syncs online when connected.</string>
+    <string name="l1_note_bluetooth_off">No internet and Bluetooth is off. Turn on Bluetooth to share nearby.</string>
+    <string name="l1_note_nearby_off">No internet and Nearby is paused. Turn on Nearby to share with people around you.</string>
+    <string name="l1_note_location_off">No internet and Location is off. Older Android versions need Location on for Bluetooth.</string>
+    <string name="l1_note_needs_permission">No internet. Allow Bluetooth to share with people nearby.</string>
+    <string name="l1_note_not_supported">No internet. This phone has no Bluetooth, so your post waits until you’re online.</string>
     <string name="l1_compose_placeholder">What’s happening?</string>
     <string name="l1_add_photo">Add photo</string>
+    <string name="l1_add_media">Add photo or video</string>
     <string name="l1_remove_photo">Remove photo</string>
+    <string name="l1_remove_video">Remove video</string>
     <string name="l1_everyone_can_reply">Everyone can reply</string>
 
     <plurals name="l1_posts_count">

@@ -10,16 +10,27 @@ import app.kyrn.nostr.NostrKeyCrypto
 import app.kyrn.nostr.NostrEvent
 import com.google.gson.Gson
 import com.google.gson.JsonParser
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okio.buffer
+import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
 
 object BlossomServers {
     val DEFAULTS: List<String> = listOf(
@@ -192,6 +203,17 @@ object ImagePlan {
 
 class PreparedImage(val bytes: ByteArray, val mime: String, val sha256: String)
 
+class PreparedMediaFile(
+    val file: File,
+    val mime: String,
+    val sha256: String,
+    val sizeBytes: Long,
+    val durationSeconds: Int? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val posterJpeg: PreparedImage? = null
+)
+
 object ExifStripper {
     fun prepare(original: ByteArray): PreparedImage? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -224,6 +246,19 @@ object ExifStripper {
 
     fun sha256Hex(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    fun sha256Hex(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(64 * 1024)
+        FileInputStream(file).use { input ->
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                if (n > 0) digest.update(buf, 0, n)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
 }
 
 object BlossomAuth {
@@ -267,8 +302,16 @@ object BlossomUploader {
         uploadedUrlCache[key] = url
     }
 
-    private fun extensionForMime(mime: String): String =
-        if (mime.equals("image/png", ignoreCase = true)) ".png" else ".jpg"
+    internal fun extensionForMime(mime: String): String = when (mime.trim().lowercase()) {
+        "image/png" -> ".png"
+        "image/webp" -> ".webp"
+        "image/gif" -> ".gif"
+        "video/mp4" -> ".mp4"
+        "video/quicktime" -> ".mov"
+        "video/webm" -> ".webm"
+        "video/x-m4v" -> ".m4v"
+        else -> if (mime.trim().startsWith("video/", ignoreCase = true)) ".mp4" else ".jpg"
+    }
 
     private const val MAX_DESCRIPTOR_URL_CHARS = 512
 
@@ -288,19 +331,59 @@ object BlossomUploader {
         return url
     }
 
-    private fun probeExistingBlob(client: OkHttpClient, candidates: List<String>): String? {
+    private fun probeExistingBlob(
+        client: OkHttpClient,
+        candidates: List<String>,
+        expectedMimePrefix: String? = null
+    ): String? {
         for (candidate in candidates) {
             if (validateUploadedUrl(candidate) == null) continue
             try {
                 val headReq = Request.Builder().url(candidate).head().build()
                 client.newCall(headReq).execute().use { headResp ->
                     if (headResp.isSuccessful) {
+                        val contentType = headResp.header("Content-Type")?.trim()?.lowercase()
+                        if (expectedMimePrefix != null && (
+                                contentType.isNullOrEmpty() ||
+                                    (!contentType.startsWith(expectedMimePrefix) &&
+                                        !contentType.startsWith("application/octet-stream"))
+                            )
+                        ) {
+                            continue
+                        }
                         val finalUrl = validateUploadedUrl(headResp.request.url.toString())
                         if (finalUrl != null) return finalUrl
                     }
                 }
             } catch (_: Exception) {
             }
+        }
+        return null
+    }
+
+    private suspend fun probeExistingBlobSuspend(
+        client: OkHttpClient,
+        candidates: List<String>,
+        expectedMimePrefix: String? = null
+    ): String? {
+        for (candidate in candidates) {
+            if (validateUploadedUrl(candidate) == null) continue
+            val headReq = Request.Builder().url(candidate).head().build()
+            val headOutcome = executeCancellable(client, headReq) ?: continue
+            val matchedUrl = headOutcome.use { headResp ->
+                if (!headResp.isSuccessful) return@use null
+                val contentType = headResp.header("Content-Type")?.trim()?.lowercase()
+                if (expectedMimePrefix != null && (
+                        contentType.isNullOrEmpty() ||
+                            (!contentType.startsWith(expectedMimePrefix) &&
+                                !contentType.startsWith("application/octet-stream"))
+                    )
+                ) {
+                    return@use null
+                }
+                validateUploadedUrl(headResp.request.url.toString())
+            }
+            if (matchedUrl != null) return matchedUrl
         }
         return null
     }
@@ -327,6 +410,155 @@ object BlossomUploader {
                 .build()
         )
 
+    fun uploadFile(
+        context: Context,
+        media: PreparedMediaFile,
+        servers: List<String>,
+        pubkey: String,
+        privateKey: String,
+        onProgress: ((Int?) -> Unit)? = null
+    ): UploadResult = uploadFileWithClient(
+        media = media,
+        servers = servers,
+        pubkey = pubkey,
+        privateKey = privateKey,
+        client = HttpClientProvider.httpClient().newBuilder()
+            .callTimeout(180, TimeUnit.SECONDS)
+            .writeTimeout(180, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build(),
+        onProgress = onProgress
+    )
+
+    suspend fun uploadFileSuspend(
+        context: Context,
+        media: PreparedMediaFile,
+        servers: List<String>,
+        pubkey: String,
+        privateKey: String,
+        onProgress: ((Int?) -> Unit)? = null
+    ): UploadResult = uploadFileSuspendWithClient(
+        media = media,
+        servers = servers,
+        pubkey = pubkey,
+        privateKey = privateKey,
+        client = HttpClientProvider.httpClient().newBuilder()
+            .callTimeout(180, TimeUnit.SECONDS)
+            .writeTimeout(180, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build(),
+        onProgress = onProgress
+    )
+
+    internal suspend fun uploadFileSuspendWithClient(
+        media: PreparedMediaFile,
+        servers: List<String>,
+        pubkey: String,
+        privateKey: String,
+        client: OkHttpClient,
+        nowSeconds: Int = (System.currentTimeMillis() / 1000).toInt(),
+        onProgress: ((Int?) -> Unit)? = null
+    ): UploadResult {
+        if (!media.file.isFile || media.file.length() <= 0L) {
+            return UploadResult.Failed("Media file unavailable")
+        }
+        if (servers.isEmpty()) return UploadResult.Failed("No server")
+        val auth = BlossomAuth.header(BlossomAuth.uploadEvent(pubkey, privateKey, media.sha256, nowSeconds))
+        val ext = extensionForMime(media.mime)
+        val expectedPrefix = media.mime.trim().lowercase().substringBefore('/').takeIf { it.isNotEmpty() }?.let { "$it/" }
+        var lastReason = "No server answered"
+        for ((index, server) in servers.withIndex()) {
+            if (index > 0) onProgress?.invoke(null)
+            val base = BlossomServers.normalize(server)
+            if (base == null) {
+                lastReason = "Unsupported server"
+                continue
+            }
+            val cacheKey = "$base|${media.sha256.lowercase()}"
+            val baseBody = media.file.asRequestBody(media.mime.toMediaType())
+            val reqBody = if (onProgress != null) ProgressRequestBody(baseBody) { onProgress(it) } else baseBody
+            val req = Request.Builder()
+                .url("$base/upload")
+                .header("Authorization", auth)
+                .header("X-SHA-256", media.sha256)
+                .put(reqBody)
+                .build()
+            val outcome = executeCancellable(client, req)
+            if (outcome == null) {
+                lastReason = "Could not reach the server"
+                continue
+            }
+            val (respCode, respSuccessful, body) = outcome.use { resp ->
+                Triple(resp.code, resp.isSuccessful, readBoundedBody(resp.body, MAX_UPLOAD_DESCRIPTOR_BYTES))
+            }
+            if (body == null) {
+                lastReason = "Response too large"
+                continue
+            }
+            if (respSuccessful) {
+                val url = parseDescriptor(body, media.sha256)
+                if (url != null) {
+                    cacheUploadedUrl(cacheKey, url)
+                    return UploadResult.Ok(url, media.sha256)
+                }
+                lastReason = "Unexpected answer"
+            } else {
+                if (respCode == 409) {
+                    val existingFromBody = parseDescriptor(body, media.sha256)
+                    if (existingFromBody != null) {
+                        cacheUploadedUrl(cacheKey, existingFromBody)
+                        return UploadResult.Ok(existingFromBody, media.sha256)
+                    }
+                }
+                val cachedUrl = uploadedUrlCache[cacheKey]
+                val probeCandidates = when {
+                    respCode == 409 || respCode == 400 || respCode == 422 ->
+                        listOfNotNull(
+                            cachedUrl,
+                            "$base/${media.sha256}$ext",
+                            "$base/${media.sha256}"
+                        ).distinct()
+                    cachedUrl != null -> listOf(cachedUrl)
+                    else -> emptyList()
+                }
+                val existingUrl = if (probeCandidates.isNotEmpty()) {
+                    probeExistingBlobSuspend(client, probeCandidates, expectedPrefix)
+                } else {
+                    null
+                }
+                if (existingUrl != null) {
+                    cacheUploadedUrl(cacheKey, existingUrl)
+                    return UploadResult.Ok(existingUrl, media.sha256)
+                }
+                lastReason = "Server said $respCode"
+            }
+        }
+        return UploadResult.Failed(lastReason)
+    }
+
+    private suspend fun executeCancellable(client: OkHttpClient, req: Request): Response? =
+        suspendCancellableCoroutine { cont ->
+            val call = client.newCall(req)
+            cont.invokeOnCancellation { runCatching { call.cancel() } }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resume(null)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    if (cont.isActive) {
+                        cont.resume(response)
+                    } else {
+                        runCatching { response.close() }
+                    }
+                }
+            })
+        }
+
     internal fun uploadWithClient(
         image: PreparedImage,
         servers: List<String>,
@@ -334,24 +566,104 @@ object BlossomUploader {
         privateKey: String,
         client: OkHttpClient,
         nowSeconds: Int = (System.currentTimeMillis() / 1000).toInt()
+    ): UploadResult = uploadBodyWithClient(
+        bodyFactory = { image.bytes.toRequestBody(image.mime.toMediaType()) },
+        mime = image.mime,
+        sha256 = image.sha256,
+        servers = servers,
+        pubkey = pubkey,
+        privateKey = privateKey,
+        client = client,
+        nowSeconds = nowSeconds
+    )
+
+    internal fun uploadFileWithClient(
+        media: PreparedMediaFile,
+        servers: List<String>,
+        pubkey: String,
+        privateKey: String,
+        client: OkHttpClient,
+        nowSeconds: Int = (System.currentTimeMillis() / 1000).toInt(),
+        onProgress: ((Int?) -> Unit)? = null
+    ): UploadResult {
+        if (!media.file.isFile || media.file.length() <= 0L) {
+            return UploadResult.Failed("Media file unavailable")
+        }
+        return uploadBodyWithClient(
+            bodyFactory = {
+                val baseBody = media.file.asRequestBody(media.mime.toMediaType())
+                if (onProgress != null) ProgressRequestBody(baseBody) { onProgress(it) } else baseBody
+            },
+            mime = media.mime,
+            sha256 = media.sha256,
+            servers = servers,
+            pubkey = pubkey,
+            privateKey = privateKey,
+            client = client,
+            nowSeconds = nowSeconds,
+            onRetryNextServer = { onProgress?.invoke(null) }
+        )
+    }
+
+    private class ProgressRequestBody(
+        private val delegate: RequestBody,
+        private val onProgress: (Int) -> Unit
+    ) : RequestBody() {
+        override fun contentType() = delegate.contentType()
+        override fun contentLength() = delegate.contentLength()
+        override fun writeTo(sink: okio.BufferedSink) {
+            val total = contentLength()
+            var written = 0L
+            var lastPct = -1
+            val countingSink = object : okio.ForwardingSink(sink) {
+                override fun write(source: okio.Buffer, byteCount: Long) {
+                    super.write(source, byteCount)
+                    written += byteCount
+                    if (total > 0L) {
+                        val pct = ((written * 100L) / total).toInt().coerceIn(0, 100)
+                        if (pct != lastPct) {
+                            lastPct = pct
+                            onProgress(pct)
+                        }
+                    }
+                }
+            }
+            val wrapped = countingSink.buffer()
+            delegate.writeTo(wrapped)
+            wrapped.flush()
+        }
+    }
+
+    private fun uploadBodyWithClient(
+        bodyFactory: () -> RequestBody,
+        mime: String,
+        sha256: String,
+        servers: List<String>,
+        pubkey: String,
+        privateKey: String,
+        client: OkHttpClient,
+        nowSeconds: Int,
+        onRetryNextServer: (() -> Unit)? = null
     ): UploadResult {
         if (servers.isEmpty()) return UploadResult.Failed("No server")
-        val auth = BlossomAuth.header(BlossomAuth.uploadEvent(pubkey, privateKey, image.sha256, nowSeconds))
-        val ext = extensionForMime(image.mime)
+        val auth = BlossomAuth.header(BlossomAuth.uploadEvent(pubkey, privateKey, sha256, nowSeconds))
+        val ext = extensionForMime(mime)
+        val expectedPrefix = mime.trim().lowercase().substringBefore('/').takeIf { it.isNotEmpty() }?.let { "$it/" }
         var lastReason = "No server answered"
-        for (server in servers) {
+        for ((index, server) in servers.withIndex()) {
+            if (index > 0) onRetryNextServer?.invoke()
             val base = BlossomServers.normalize(server)
             if (base == null) {
                 lastReason = "Unsupported server"
                 continue
             }
-            val cacheKey = "$base|${image.sha256.lowercase()}"
+            val cacheKey = "$base|${sha256.lowercase()}"
             try {
                 val req = Request.Builder()
                     .url("$base/upload")
                     .header("Authorization", auth)
-                    .header("X-SHA-256", image.sha256)
-                    .put(image.bytes.toRequestBody(image.mime.toMediaType()))
+                    .header("X-SHA-256", sha256)
+                    .put(bodyFactory())
                     .build()
                 client.newCall(req).execute().use { resp ->
                     val body = readBoundedBody(resp.body, MAX_UPLOAD_DESCRIPTOR_BYTES)
@@ -360,18 +672,18 @@ object BlossomUploader {
                         continue
                     }
                     if (resp.isSuccessful) {
-                        val url = parseDescriptor(body, image.sha256)
+                        val url = parseDescriptor(body, sha256)
                         if (url != null) {
                             cacheUploadedUrl(cacheKey, url)
-                            return UploadResult.Ok(url, image.sha256)
+                            return UploadResult.Ok(url, sha256)
                         }
                         lastReason = "Unexpected answer"
                     } else {
                         if (resp.code == 409) {
-                            val existingFromBody = parseDescriptor(body, image.sha256)
+                            val existingFromBody = parseDescriptor(body, sha256)
                             if (existingFromBody != null) {
                                 cacheUploadedUrl(cacheKey, existingFromBody)
-                                return UploadResult.Ok(existingFromBody, image.sha256)
+                                return UploadResult.Ok(existingFromBody, sha256)
                             }
                         }
                         val cachedUrl = uploadedUrlCache[cacheKey]
@@ -379,20 +691,20 @@ object BlossomUploader {
                             resp.code == 409 || resp.code == 400 || resp.code == 422 ->
                                 listOfNotNull(
                                     cachedUrl,
-                                    "$base/${image.sha256}$ext",
-                                    "$base/${image.sha256}"
+                                    "$base/${sha256}$ext",
+                                    "$base/${sha256}"
                                 ).distinct()
                             cachedUrl != null -> listOf(cachedUrl)
                             else -> emptyList()
                         }
                         val existingUrl = if (probeCandidates.isNotEmpty()) {
-                            probeExistingBlob(client, probeCandidates)
+                            probeExistingBlob(client, probeCandidates, expectedPrefix)
                         } else {
                             null
                         }
                         if (existingUrl != null) {
                             cacheUploadedUrl(cacheKey, existingUrl)
-                            return UploadResult.Ok(existingUrl, image.sha256)
+                            return UploadResult.Ok(existingUrl, sha256)
                         }
                         lastReason = "Server said ${resp.code}"
                     }
@@ -440,4 +752,15 @@ internal fun uploadWithAccountKey(
 ): UploadResult {
     val servers = BlossomServers.choose(userServers)
     return upload(image, servers, pubkey, privateKey)
+}
+
+internal suspend fun uploadFileWithThrowawayKey(
+    media: PreparedMediaFile,
+    userServers: List<String>,
+    generateKeyPair: () -> Pair<String, String> = NostrKeyCrypto::generateKeyPair,
+    upload: suspend (PreparedMediaFile, List<String>, String, String) -> UploadResult
+): UploadResult {
+    val servers = BlossomServers.chooseWithDefaultFallback(userServers)
+    val (ephemeralPriv, ephemeralPub) = generateKeyPair()
+    return upload(media, servers, ephemeralPub, ephemeralPriv)
 }

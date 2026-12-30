@@ -43,6 +43,7 @@ class ChatPhotoUploadTest {
                     .protocol(Protocol.HTTP_1_1)
                     .code(code)
                     .message(if (code in 200..299) "OK" else "Error")
+                    .apply { if (req.method == "HEAD" && code == 200) header("Content-Type", "image/jpeg") }
                     .body(body.toResponseBody("application/json".toMediaType()))
                     .build()
             }
@@ -211,6 +212,7 @@ class ChatPhotoUploadTest {
                     .protocol(Protocol.HTTP_1_1)
                     .code(code)
                     .message(if (code in 200..299) "OK" else "Error")
+                    .apply { if (req.method == "HEAD" && code == 200) header("Content-Type", "image/jpeg") }
                     .body(body.toResponseBody("application/json".toMediaType()))
                     .build()
             }
@@ -244,6 +246,7 @@ class ChatPhotoUploadTest {
                     .protocol(Protocol.HTTP_1_1)
                     .code(code)
                     .message(if (code in 200..299) "OK" else "Error")
+                    .apply { if (req.method == "HEAD" && code == 200) header("Content-Type", "image/jpeg") }
                     .body(body.toResponseBody("application/json".toMediaType()))
                     .build()
             }

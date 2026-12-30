@@ -87,9 +87,17 @@ object ChatStateHub {
     private val ioScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val stateEpoch = AtomicLong(0L)
     private val conversationMutationGen = java.util.concurrent.ConcurrentHashMap<String, AtomicLong>()
+    private val unreadMutationGen = java.util.concurrent.ConcurrentHashMap<String, AtomicLong>()
 
     @Volatile
     private var chatStore: ChatStore? = null
+
+    @Volatile
+    private var seenLedger: SeenMessageLedger? = null
+
+    private val locallyClearedUnreadInEpoch = HashSet<String>()
+    private val deletedConversationsInEpoch = HashSet<String>()
+    private val deletedMessagesInEpoch = HashSet<String>()
 
     @Volatile
     private var panicSuspended: Boolean = false
@@ -138,18 +146,34 @@ object ChatStateHub {
     }
 
     fun initializeConversationPersistence(context: Context) {
-        val store = ChatStore.getInstance(context.applicationContext)
+        val app = context.applicationContext
+        val store = ChatStore.getInstance(app)
         chatStore = store
+        seenLedger = runCatching { SeenMessageLedger.getInstance(app) }.getOrNull()
         panicSuspended = false
-        val epoch = stateEpoch.incrementAndGet()
+        val epoch = synchronized(lock) {
+            locallyClearedUnreadInEpoch.clear()
+            deletedConversationsInEpoch.clear()
+            deletedMessagesInEpoch.clear()
+            unreadMutationGen.clear()
+            stateEpoch.incrementAndGet()
+        }
         store.initialize { snapshot -> applySnapshot(snapshot, epoch) }
     }
 
     fun reloadConversationPersistence(context: Context) {
-        val store = ChatStore.getInstance(context.applicationContext)
+        val app = context.applicationContext
+        val store = ChatStore.getInstance(app)
         chatStore = store
+        seenLedger = runCatching { SeenMessageLedger.getInstance(app) }.getOrNull()
         panicSuspended = false
-        val epoch = stateEpoch.incrementAndGet()
+        val epoch = synchronized(lock) {
+            locallyClearedUnreadInEpoch.clear()
+            deletedConversationsInEpoch.clear()
+            deletedMessagesInEpoch.clear()
+            unreadMutationGen.clear()
+            stateEpoch.incrementAndGet()
+        }
         store.reload { snapshot -> applySnapshot(snapshot, epoch) }
     }
 
@@ -294,8 +318,9 @@ object ChatStateHub {
                 ContactStore.canonicalConversationId(it) == canonical
             } == true
             val isIncoming = msg.sender != _nickname.value
+            val shouldIncrementUnread = isIncoming && !effectiveSuppress && !isSelected
             val unreadMap = _unreadPrivateMessageCounts.value.toMutableMap()
-            val unreadAfter = if (isIncoming && !effectiveSuppress && !isSelected) {
+            val unreadAfter = if (shouldIncrementUnread) {
                 (unreadMap[canonical] ?: 0) + 1
             } else {
                 unreadMap[canonical] ?: 0
@@ -306,27 +331,39 @@ object ChatStateHub {
             val store = chatStore
             if (store != null) {
                 val owner = ChatStore.currentOwnerPubkey()
-                val persistedOk = store.upsertMessage(
+                val insertStatus = store.insertMessageIfAbsent(
                     conversationId = canonical,
                     message = msg,
                     arrivalSeq = seq,
                     receivedAtMs = now,
-                    isRead = effectiveSuppress,
+                    isRead = effectiveSuppress || isSelected || !isIncoming,
                     displayName = displayName,
-                    unreadCount = unreadAfter,
-                    owner = owner
+                    incrementUnread = shouldIncrementUnread,
+                    owner = owner,
+                    onInserted = {
+                        if (shouldIncrementUnread) {
+                            unreadMutationGen.computeIfAbsent(canonical) { AtomicLong(0L) }.incrementAndGet()
+                        }
+                    }
                 )
-                if (!persistedOk) return false
+                if (insertStatus != MessageInsertStatus.INSERTED) return false
+            } else if (shouldIncrementUnread) {
+                unreadMutationGen.computeIfAbsent(canonical) { AtomicLong(0L) }.incrementAndGet()
             }
 
+            deletedConversationsInEpoch.remove(canonical)
+            deletedMessagesInEpoch.remove(msg.id)
             list.add(msg)
             val ordered = MessageArrivalOrder.order(list).takeLast(ChatStore.MAX_MESSAGES_PER_CONVERSATION)
             map[canonical] = ordered
             _privateMessages.value = map
 
-            if (isIncoming && !effectiveSuppress && !isSelected) {
+            if (shouldIncrementUnread) {
+                locallyClearedUnreadInEpoch.remove(canonical)
                 unreadMap[canonical] = unreadAfter
                 _unreadPrivateMessageCounts.value = unreadMap
+            } else if (effectiveSuppress || isSelected || !isIncoming) {
+                _readPrivateMessageIDs.value = _readPrivateMessageIDs.value + msg.id
             }
             if (msg.sender.isNotBlank() && isIncoming && canonical !in names) {
                 names[canonical] = msg.sender
@@ -416,21 +453,40 @@ object ChatStateHub {
         val owner = ChatStore.currentOwnerPubkey()
         val canonical = ContactStore.canonicalConversationId(conversationID)
         val nextCount = if (isRead) 0 else maxOf(1, _unreadPrivateMessageCounts.value[canonical] ?: 1)
+        val msgIdsToMarkRead: List<String>
+        val myUnreadGen: Long
         synchronized(lock) {
             if (panicSuspended || stateEpoch.get() != epoch) return false
+            myUnreadGen = unreadMutationGen.computeIfAbsent(canonical) { AtomicLong(0L) }.incrementAndGet()
             val unread = _unreadPrivateMessageCounts.value.toMutableMap()
             if (isRead) {
+                locallyClearedUnreadInEpoch.add(canonical)
                 unread.remove(canonical)
                 unread.remove(conversationID)
+                msgIdsToMarkRead = _privateMessages.value[canonical].orEmpty().map { it.id }
+                if (msgIdsToMarkRead.isNotEmpty()) {
+                    _readPrivateMessageIDs.value = _readPrivateMessageIDs.value + msgIdsToMarkRead
+                }
             } else {
+                locallyClearedUnreadInEpoch.remove(canonical)
                 unread[canonical] = nextCount
+                msgIdsToMarkRead = emptyList()
             }
             _unreadPrivateMessageCounts.value = unread
+        }
+        val ledger = seenLedger
+        if (isRead && ledger != null && msgIdsToMarkRead.isNotEmpty()) {
+            ioScope.launch {
+                if (!panicSuspended && stateEpoch.get() == epoch) {
+                    msgIdsToMarkRead.forEach { ledger.markReadLocally(it) }
+                }
+            }
         }
         chatStore?.let { store ->
             ioScope.launch {
                 store.setUnreadCount(canonical, nextCount, owner = owner) {
-                    !panicSuspended && stateEpoch.get() == epoch
+                    !panicSuspended && stateEpoch.get() == epoch &&
+                        unreadMutationGen[canonical]?.get() == myUnreadGen
                 }
             }
         }
@@ -455,6 +511,13 @@ object ChatStateHub {
             if (pending.isNotEmpty()) {
                 runBlocking { pending.forEach { it.join() } }
             }
+        }
+    }
+
+    suspend fun awaitConversationPersistenceSuspend() {
+        runCatching {
+            val pending = ioScope.coroutineContext[Job]?.children?.toList().orEmpty()
+            pending.forEach { it.join() }
         }
     }
 
@@ -484,17 +547,34 @@ object ChatStateHub {
         val epoch = stateEpoch.get()
         val owner = ChatStore.currentOwnerPubkey()
         val canonical = ContactStore.canonicalConversationId(conversationID)
+        val msgIdsToMarkRead: List<String>
+        val myUnreadGen: Long
         synchronized(lock) {
             if (panicSuspended || stateEpoch.get() != epoch) return
+            myUnreadGen = unreadMutationGen.computeIfAbsent(canonical) { AtomicLong(0L) }.incrementAndGet()
+            locallyClearedUnreadInEpoch.add(canonical)
             val unread = _unreadPrivateMessageCounts.value.toMutableMap()
             unread.remove(canonical)
             unread.remove(conversationID)
             _unreadPrivateMessageCounts.value = unread
+            msgIdsToMarkRead = _privateMessages.value[canonical].orEmpty().map { it.id }
+            if (msgIdsToMarkRead.isNotEmpty()) {
+                _readPrivateMessageIDs.value = _readPrivateMessageIDs.value + msgIdsToMarkRead
+            }
+        }
+        val ledger = seenLedger
+        if (ledger != null && msgIdsToMarkRead.isNotEmpty()) {
+            ioScope.launch {
+                if (!panicSuspended && stateEpoch.get() == epoch) {
+                    msgIdsToMarkRead.forEach { ledger.markReadLocally(it) }
+                }
+            }
         }
         chatStore?.let { store ->
             ioScope.launch {
                 store.setUnreadCount(canonical, 0, owner = owner) {
-                    !panicSuspended && stateEpoch.get() == epoch
+                    !panicSuspended && stateEpoch.get() == epoch &&
+                        unreadMutationGen[canonical]?.get() == myUnreadGen
                 }
             }
         }
@@ -510,8 +590,11 @@ object ChatStateHub {
         } == true
         if (isSelected) return false
         val nextCount: Int
+        val myUnreadGen: Long
         synchronized(lock) {
             if (panicSuspended || stateEpoch.get() != epoch) return false
+            myUnreadGen = unreadMutationGen.computeIfAbsent(canonical) { AtomicLong(0L) }.incrementAndGet()
+            locallyClearedUnreadInEpoch.remove(canonical)
             val unread = _unreadPrivateMessageCounts.value.toMutableMap()
             nextCount = (unread[canonical] ?: 0) + 1
             unread[canonical] = nextCount
@@ -520,7 +603,8 @@ object ChatStateHub {
         chatStore?.let { store ->
             ioScope.launch {
                 store.setUnreadCount(canonical, nextCount, owner = owner) {
-                    !panicSuspended && stateEpoch.get() == epoch
+                    !panicSuspended && stateEpoch.get() == epoch &&
+                        unreadMutationGen[canonical]?.get() == myUnreadGen
                 }
             }
         }
@@ -533,42 +617,79 @@ object ChatStateHub {
         val owner = ChatStore.currentOwnerPubkey()
         if (messageID == null) {
             val targetMsgId = conversationID
-            val touched = ArrayList<String>()
+            val touched = LinkedHashSet<String>()
             synchronized(lock) {
                 if (panicSuspended || stateEpoch.get() != epoch) return
+                deletedMessagesInEpoch.add(targetMsgId)
                 val map = _privateMessages.value.toMutableMap()
+                val unread = _unreadPrivateMessageCounts.value.toMutableMap()
+                var unreadChanged = false
                 map.keys.toList().forEach { conv ->
                     val list = map[conv] ?: return@forEach
                     val filtered = list.filterNot { it.id == targetMsgId }
                     if (filtered.size != list.size) {
-                        map[conv] = filtered
+                        if (filtered.isEmpty()) {
+                            map.remove(conv)
+                            if (unread.remove(conv) != null) unreadChanged = true
+                        } else {
+                            map[conv] = filtered
+                        }
                         touched.add(conv)
+                        touched.addAll(ContactStore.aliasesForConversation(conv))
                     }
                 }
                 if (touched.isNotEmpty()) _privateMessages.value = map
+                if (unreadChanged) _unreadPrivateMessageCounts.value = unread
             }
             chatStore?.let { store ->
-                touched.forEach { conv ->
-                    ioScope.launch {
-                        store.deleteMessage(conv, targetMsgId, owner = owner) {
-                            !panicSuspended && stateEpoch.get() == epoch
-                        }
+                ioScope.launch {
+                    store.deleteMessageAcrossAliases(touched, targetMsgId, owner = owner) {
+                        !panicSuspended && stateEpoch.get() == epoch
                     }
                 }
             }
             return
         }
         val canonical = ContactStore.canonicalConversationId(conversationID)
+        val candidateKeys = LinkedHashSet<String>().apply {
+            add(canonical)
+            conversationID.trim().takeIf { it.isNotEmpty() }?.let(::add)
+            addAll(ContactStore.aliasesForConversation(conversationID))
+            addAll(ContactStore.aliasesForConversation(canonical))
+        }
+        val touched = LinkedHashSet<String>(candidateKeys)
         synchronized(lock) {
             if (panicSuspended || stateEpoch.get() != epoch) return
+            deletedMessagesInEpoch.add(messageID)
             val map = _privateMessages.value.toMutableMap()
-            val list = map[canonical]?.filterNot { it.id == messageID } ?: return
-            map[canonical] = list
-            _privateMessages.value = map
+            val unread = _unreadPrivateMessageCounts.value.toMutableMap()
+            var changed = false
+            var unreadChanged = false
+            map.keys.toList().forEach { convKey ->
+                val list = map[convKey] ?: return@forEach
+                val matchesConv = convKey in candidateKeys ||
+                    ContactStore.canonicalConversationId(convKey) == canonical ||
+                    list.any { it.id == messageID }
+                if (!matchesConv) return@forEach
+                val filtered = list.filterNot { it.id == messageID }
+                if (filtered.size != list.size) {
+                    if (filtered.isEmpty()) {
+                        map.remove(convKey)
+                        if (unread.remove(convKey) != null) unreadChanged = true
+                    } else {
+                        map[convKey] = filtered
+                    }
+                    touched.add(convKey)
+                    touched.addAll(ContactStore.aliasesForConversation(convKey))
+                    changed = true
+                }
+            }
+            if (changed) _privateMessages.value = map
+            if (unreadChanged) _unreadPrivateMessageCounts.value = unread
         }
         chatStore?.let { store ->
             ioScope.launch {
-                store.deleteMessage(canonical, messageID, owner = owner) {
+                store.deleteMessageAcrossAliases(touched, messageID, owner = owner) {
                     !panicSuspended && stateEpoch.get() == epoch
                 }
             }
@@ -612,6 +733,9 @@ object ChatStateHub {
                 unread[canonical] = deletion.unreadCount
                 _unreadPrivateMessageCounts.value = unread
             }
+            deletedConversationsInEpoch.remove(canonical)
+            deletion.messages.forEach { deletedMessagesInEpoch.remove(it.id) }
+            unreadMutationGen.computeIfAbsent(canonical) { AtomicLong(0L) }.incrementAndGet()
             deletion.displayName?.let { name ->
                 val names = _privateConversationDisplayNames.value.toMutableMap()
                 names[canonical] = name
@@ -632,30 +756,60 @@ object ChatStateHub {
         val epoch = stateEpoch.get()
         val owner = ChatStore.currentOwnerPubkey()
         val canonical = ContactStore.canonicalConversationId(conversationID)
+        val keysToDelete = LinkedHashSet<String>().apply {
+            add(canonical)
+            conversationID.trim().takeIf { it.isNotEmpty() }?.let(::add)
+            addAll(ContactStore.aliasesForConversation(conversationID))
+            addAll(ContactStore.aliasesForConversation(canonical))
+        }
         val myGen = conversationMutationGen.computeIfAbsent(canonical) { AtomicLong(0L) }.incrementAndGet()
-        val deleted: DeletedPrivateConversation
+        val deleted: DeletedPrivateConversation?
         synchronized(lock) {
             if (panicSuspended || stateEpoch.get() != epoch) return null
             val map = _privateMessages.value.toMutableMap()
-            val msgs = map.remove(canonical) ?: map.remove(conversationID) ?: return null
-            _privateMessages.value = map
             val unread = _unreadPrivateMessageCounts.value.toMutableMap()
-            val unreadCount = unread.remove(canonical) ?: 0
-            _unreadPrivateMessageCounts.value = unread
             val names = _privateConversationDisplayNames.value.toMutableMap()
-            val name = names.remove(canonical)
+            val matchedKeys = map.keys.filter { k ->
+                k in keysToDelete || ContactStore.canonicalConversationId(k) == canonical
+            }
+            keysToDelete.addAll(matchedKeys)
+            val combinedMsgs = ArrayList<ChatMessage>()
+            val seenMsgIds = HashSet<String>()
+            var totalUnread = 0
+            var savedName: String? = null
+            keysToDelete.forEach { k ->
+                map.remove(k)?.forEach { msg ->
+                    if (seenMsgIds.add(msg.id)) combinedMsgs.add(msg)
+                }
+                unread.remove(k)?.let { totalUnread += it }
+                names.remove(k)?.let { if (savedName == null) savedName = it }
+                deletedConversationsInEpoch.add(k)
+            }
+            combinedMsgs.forEach { deletedMessagesInEpoch.add(it.id) }
+            unreadMutationGen.computeIfAbsent(canonical) { AtomicLong(0L) }.incrementAndGet()
+            _privateMessages.value = map
+            _unreadPrivateMessageCounts.value = unread
             _privateConversationDisplayNames.value = names
-            deleted = DeletedPrivateConversation(canonical, msgs, unreadCount, name)
+            deleted = if (combinedMsgs.isNotEmpty() || matchedKeys.isNotEmpty()) {
+                DeletedPrivateConversation(
+                    canonical,
+                    MessageArrivalOrder.order(combinedMsgs),
+                    totalUnread,
+                    savedName
+                )
+            } else {
+                null
+            }
         }
         chatStore?.let { store ->
             val guard = {
                 !panicSuspended && stateEpoch.get() == epoch && conversationMutationGen[canonical]?.get() == myGen
             }
             if (waitForPersistence) {
-                store.deleteConversation(canonical, owner = owner, shouldContinue = guard)
+                store.deleteConversations(keysToDelete, owner = owner, shouldContinue = guard)
             } else {
                 ioScope.launch {
-                    store.deleteConversation(canonical, owner = owner, shouldContinue = guard)
+                    store.deleteConversations(keysToDelete, owner = owner, shouldContinue = guard)
                 }
             }
         }
@@ -701,12 +855,32 @@ object ChatStateHub {
         return store.wipe()
     }
 
+    fun clearPrivateConversationsForOtherOwners(
+        context: Context? = null,
+        preserveOwnerPubkey: String
+    ): Boolean {
+        panicSuspended = true
+        stateEpoch.incrementAndGet()
+        val pending = ioScope.coroutineContext[Job]?.children?.toList().orEmpty()
+        pending.forEach { it.cancel() }
+        if (pending.isNotEmpty()) {
+            runCatching { runBlocking { pending.forEach { it.join() } } }
+        }
+        clear()
+        val store = chatStore ?: context?.let { ChatStore.getInstance(it.applicationContext) } ?: return false
+        return store.clearOtherOwners(preserveOwnerPubkey)
+    }
+
     fun resumePrivateConversationsAfterPanic() {
         panicSuspended = false
     }
 
     fun clear() = synchronized(lock) {
         stateEpoch.incrementAndGet()
+        locallyClearedUnreadInEpoch.clear()
+        deletedConversationsInEpoch.clear()
+        deletedMessagesInEpoch.clear()
+        unreadMutationGen.clear()
         recentPublicIds.clear()
         transportPeers.clear()
         transportDirectPeers.clear()
@@ -726,10 +900,44 @@ object ChatStateHub {
     private fun applySnapshot(snapshot: PersistedConversationSnapshot, expectedEpoch: Long) = synchronized(lock) {
         if (panicSuspended || stateEpoch.get() != expectedEpoch) return
         MessageArrivalOrder.restore(snapshot.arrivalSequences, snapshot.receivedAtByMessageId)
-        _privateMessages.value = snapshot.messagesByConversation
-        _unreadPrivateMessageCounts.value = snapshot.unreadCounts
-        _privateConversationDisplayNames.value = snapshot.displayNames
-        _readPrivateMessageIDs.value = snapshot.readMessageIds
+
+        val mergedMessages = LinkedHashMap<String, List<ChatMessage>>()
+        val allConvs = (snapshot.messagesByConversation.keys + _privateMessages.value.keys)
+        for (conv in allConvs) {
+            if (conv in deletedConversationsInEpoch) continue
+            val byId = LinkedHashMap<String, ChatMessage>()
+            snapshot.messagesByConversation[conv].orEmpty().forEach {
+                if (it.id !in deletedMessagesInEpoch) byId[it.id] = it
+            }
+            _privateMessages.value[conv].orEmpty().forEach {
+                if (it.id !in deletedMessagesInEpoch) byId.putIfAbsent(it.id, it)
+            }
+            if (byId.isNotEmpty()) {
+                mergedMessages[conv] = MessageArrivalOrder.order(byId.values.toList())
+                    .takeLast(ChatStore.MAX_MESSAGES_PER_CONVERSATION)
+            }
+        }
+        _privateMessages.value = mergedMessages
+
+        val mergedUnread = LinkedHashMap<String, Int>()
+        for ((conv, count) in snapshot.unreadCounts) {
+            if (count > 0 && conv !in locallyClearedUnreadInEpoch && conv !in deletedConversationsInEpoch) {
+                mergedUnread[conv] = count
+            }
+        }
+        for ((conv, count) in _unreadPrivateMessageCounts.value) {
+            if (count > 0 && conv !in locallyClearedUnreadInEpoch && conv !in deletedConversationsInEpoch) {
+                mergedUnread[conv] = maxOf(mergedUnread[conv] ?: 0, count)
+            }
+        }
+        _unreadPrivateMessageCounts.value = mergedUnread
+
+        val mergedNames = LinkedHashMap(snapshot.displayNames)
+        _privateConversationDisplayNames.value.forEach { (k, v) ->
+            if (v.isNotBlank()) mergedNames.putIfAbsent(k, v)
+        }
+        _privateConversationDisplayNames.value = mergedNames
+        _readPrivateMessageIDs.value = _readPrivateMessageIDs.value + snapshot.readMessageIds
     }
 }
 

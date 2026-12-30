@@ -40,10 +40,6 @@ internal fun sanitizeQrPayload(raw: String?): String? {
     return trimmed
 }
 
-/**
- * Clean-room CameraX + ZXing QR code scanner composable (pure MPL-2.0).
- * Replaces legacy `VerificationSheet.kt`'s `ScannerView`.
- */
 @Composable
 fun QrScannerView(
     onScan: (String) -> Unit,

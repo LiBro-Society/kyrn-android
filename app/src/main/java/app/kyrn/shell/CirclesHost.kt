@@ -26,6 +26,7 @@ import app.kyrn.R
 import app.kyrn.circles.CircleProtocol
 import app.kyrn.circles.CircleService
 import app.kyrn.feed.FeedAccount
+import app.kyrn.feed.FeedActions
 import app.kyrn.feed.FeedFormat
 import app.kyrn.feed.FeedKeys
 import app.kyrn.feed.FeedNetwork
@@ -34,11 +35,17 @@ import app.kyrn.feed.ProfileMetadata
 import app.kyrn.feed.media.BlossomServers
 import app.kyrn.feed.media.BlossomUploader
 import app.kyrn.feed.media.ExifStripper
+import app.kyrn.feed.media.FullScreenVideo
 import app.kyrn.feed.media.NoteMediaExtractor
 import app.kyrn.feed.media.PictureSettings
 import app.kyrn.feed.media.UploadResult
 import app.kyrn.feed.media.UserBlossomServers
+import app.kyrn.feed.media.VideoPickPreview
+import app.kyrn.feed.media.VideoPrepResult
+import app.kyrn.feed.media.VideoPreparer
+import app.kyrn.feed.media.VideoPreviewResult
 import app.kyrn.feed.ui.PostMapping
+import app.kyrn.ui.screens.post.VideoUi
 import app.kyrn.gateway.GatewayService
 import app.kyrn.AppCoordinator
 import app.kyrn.ui.screens.circles.CircleCandidateUi
@@ -57,6 +64,7 @@ import app.kyrn.ui.screens.circles.NewCircleActions
 import app.kyrn.ui.screens.circles.NewCircleScreen
 import app.kyrn.ui.screens.circles.NewCircleUiState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -102,7 +110,7 @@ internal suspend fun uploadCirclePhotos(context: Context, uris: List<Uri>): List
         if (UserBlossomServers.cached().isEmpty()) {
             runCatching { UserBlossomServers.refresh(app, pub) }
         }
-        val servers = BlossomServers.choose(UserBlossomServers.cached())
+        val servers = BlossomServers.chooseWithDefaultFallback(UserBlossomServers.cached())
         val (ephemeralPriv, ephemeralPub) = NostrKeyCrypto.generateKeyPair()
         val urls = mutableListOf<String>()
         for (img in prepared) {
@@ -223,12 +231,73 @@ fun CirclesFeedHost(meshReady: Boolean) {
     var quickExpanded by remember(selectedCircle?.circleId) { mutableStateOf(false) }
     var quickText by remember(selectedCircle?.circleId) { mutableStateOf("") }
     var quickPhotos by remember(selectedCircle?.circleId) { mutableStateOf<List<Uri>>(emptyList()) }
+    var quickVideo by remember(selectedCircle?.circleId) { mutableStateOf<VideoPickPreview?>(null) }
+    var quickVideoPrePrep by remember(selectedCircle?.circleId) { mutableStateOf<VideoPrePrepSession?>(null) }
+    var quickSendJob by remember(selectedCircle?.circleId) { mutableStateOf<Job?>(null) }
+    var quickPickSeq by remember(selectedCircle?.circleId) { mutableStateOf(0) }
     var quickSending by remember(selectedCircle?.circleId) { mutableStateOf(false) }
+    var quickStatusBase by remember(selectedCircle?.circleId) { mutableStateOf<String?>(null) }
+    var quickUploadPct by remember(selectedCircle?.circleId) { mutableStateOf<Int?>(null) }
     var loadedPictures by remember { mutableStateOf(setOf<String>()) }
+    var playingVideo by remember { mutableStateOf<Pair<String, String?>?>(null) }
+
+    val quickPrePrepProgress by (quickVideoPrePrep?.progress?.collectAsState() ?: remember { mutableStateOf(null) })
+
+    DisposableEffect(selectedCircle?.circleId, me) {
+        onDispose {
+            quickSendJob?.cancel()
+            quickVideoPrePrep?.discard()
+        }
+    }
+
+    val mediaExclusiveHint = context.getString(R.string.p5_media_exclusive_hint)
+    val switchedPhotosHint = context.getString(R.string.p5_media_switched_photos)
+    val preparingBase = context.getString(R.string.p5_video_preparing)
+    val uploadingBase = context.getString(R.string.p5_video_uploading)
+    val videoUploadFailed = context.getString(R.string.p5_video_upload_failed)
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(4)) { uris ->
-        app.kyrn.feed.media.LocalPictureUris.rememberPicked(uris)
-        quickPhotos = (quickPhotos + uris).distinct().take(4)
+        if (quickSending) return@rememberLauncherForActivityResult
+        when (val selection = MediaPickerLogic.classify(uris) { MediaPickerLogic.resolveMime(context, it) }) {
+            PickedMediaSelection.Empty -> Unit
+            is PickedMediaSelection.Photos -> {
+                quickPickSeq++
+                val hadVideo = quickVideo != null
+                quickVideoPrePrep?.discard()
+                quickVideoPrePrep = null
+                quickVideo = null
+                app.kyrn.feed.media.LocalPictureUris.rememberPicked(selection.uris)
+                quickPhotos = (quickPhotos + selection.uris).distinct().take(4)
+                if (hadVideo) ShellToast.show(switchedPhotosHint)
+            }
+            is PickedMediaSelection.Video -> {
+                val reqSeq = ++quickPickSeq
+                val hadPhotos = quickPhotos.isNotEmpty()
+                scope.launch {
+                    when (val preview = VideoPreparer.inspectForPreview(context, selection.uri)) {
+                        is VideoPreviewResult.Rejected -> {
+                            if (quickPickSeq == reqSeq) ShellToast.show(preview.reason)
+                        }
+                        is VideoPreviewResult.Ok -> {
+                            if (quickPickSeq != reqSeq || quickSending) {
+                                VideoPreparer.deletePreviewThumbnail(preview.preview.thumbnailUri)
+                                return@launch
+                            }
+                            quickPhotos = emptyList()
+                            quickVideoPrePrep?.discard()
+                            quickVideo = preview.preview
+                            quickVideoPrePrep = VideoPrePrepSession(
+                                uri = selection.uri,
+                                previewThumbnailUri = preview.preview.thumbnailUri,
+                                context = context,
+                                scope = scope
+                            )
+                            if (selection.droppedOthers || hadPhotos) ShellToast.show(mediaExclusiveHint)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     val nowSeconds = System.currentTimeMillis() / 1000L
@@ -303,120 +372,208 @@ fun CirclesFeedHost(meshReady: Boolean) {
                     avatarUrl = avatarUrlForPubkey(msg.senderPubkey, profiles, me, ownMeta),
                     pictures = media.pictures.map { it.url },
                     picturesHidden = !autoLoadPictures && msg.id !in loadedPictures,
+                    video = media.video?.let { VideoUi(it.posterUrl, PostMapping.duration(it.durationSeconds), it.url) },
                     replyCount = replyCounts[msg.id] ?: 0
                 )
             }
             .toList()
     }
 
+    val radioState by NearbyRadio.state.collectAsState()
     val selectedName = selectedCircle?.let { CircleService.displayNameFor(it, profiles, ownName) }.orEmpty()
-    val photosOnlineOnly = context.getString(R.string.p5_circles_toast_photos_online_only)
+    val mediaOnlineOnly = context.getString(R.string.p5_circles_toast_media_online_only)
     val textTooLong = context.getString(R.string.p5_circles_toast_text_too_long)
     val photoUploadFailed = context.getString(R.string.p5_photo_upload_failed)
     val sendFailed = context.getString(R.string.p5_circles_toast_send_failed)
 
-    CirclesFeedView(
-        state = CirclesFeedUiState(
-            ownPubkey = me.orEmpty(),
-            ownName = ownName,
-            ownAvatarUrl = ownAvatar,
-            circles = circleChips,
-            selectedCircleId = selectedCircle?.circleId,
-            selectedCircleName = selectedName,
-            selectedMemberCount = selectedCircle?.members?.size ?: 0,
-            selectedMuted = selectedCircle?.muted == true,
-            selectedMembers = selectedMembers,
-            invites = inviteUis,
-            posts = postsUi,
-            quickPostExpanded = quickExpanded,
-            quickPostText = quickText,
-            quickPostPhotos = quickPhotos.map { it.toString() },
-            quickPostSending = quickSending
-        ),
-        on = CirclesFeedActions(
-            onSelectCircle = { id ->
-                selectedCircleId = id
-            },
-            onCreateCircle = {
-                ShellNavigator.openNewCircle()
-            },
-            onOpenPost = { postId ->
-                val cId = selectedCircle?.circleId ?: return@CirclesFeedActions
-                ShellNavigator.openCircleThread(cId, postId)
-            },
-            onOpenAuthor = { pk -> openAuthor(pk, me) },
-            onLoadPictures = { postId -> loadedPictures = loadedPictures + postId },
-            onQuickPostExpand = { quickExpanded = true },
-            onQuickPostCollapse = {
-                quickExpanded = false
-                quickText = ""
-                quickPhotos = emptyList()
-            },
-            onQuickPostTextChange = { next ->
-                val maxLen = CircleProtocol.maxCaptionChars(quickPhotos.size)
-                val (safe, warn) = FeedKeys.guardPublicInput(next, account.publicKeyHex)
-                if (warn != null) {
+    val quickActivePct = if (quickSending && quickStatusBase == preparingBase) quickPrePrepProgress else quickUploadPct
+    val effectiveQuickStatus = if (quickSending && quickStatusBase != null) {
+        MediaPickerLogic.formatPercentLabel(quickStatusBase!!, quickActivePct)
+    } else {
+        null
+    }
+    val quickMaxChars = CircleProtocol.maxCaptionChars(if (quickVideo != null) 1 else quickPhotos.size)
+
+    Box(Modifier.fillMaxSize()) {
+        CirclesFeedView(
+            state = CirclesFeedUiState(
+                ownPubkey = me.orEmpty(),
+                ownName = ownName,
+                ownAvatarUrl = ownAvatar,
+                circles = circleChips,
+                selectedCircleId = selectedCircle?.circleId,
+                selectedCircleName = selectedName,
+                selectedMemberCount = selectedCircle?.members?.size ?: 0,
+                selectedMuted = selectedCircle?.muted == true,
+                selectedMembers = selectedMembers,
+                invites = inviteUis,
+                posts = postsUi,
+                quickPostExpanded = quickExpanded,
+                quickPostText = quickText,
+                quickPostPhotos = quickPhotos.map { it.toString() },
+                quickPostHasVideo = quickVideo != null,
+                quickPostVideoThumb = quickVideo?.thumbnailUri,
+                quickPostVideoDuration = quickVideo?.formattedDuration,
+                quickPostStatusLabel = effectiveQuickStatus,
+                quickPostStatusProgress = quickActivePct?.let { it / 100f },
+                offlineRadioState = if (online) NearbyRadioState.READY else radioState,
+                quickPostCanCancelSend = quickSendJob?.isActive == true && quickVideo != null,
+                quickPostMaxChars = quickMaxChars,
+                quickPostSending = quickSending
+            ),
+            on = CirclesFeedActions(
+                onSelectCircle = { id ->
+                    quickSendJob?.cancel()
+                    selectedCircleId = id
+                },
+                onCreateCircle = {
+                    ShellNavigator.openNewCircle()
+                },
+                onOpenPost = { postId ->
+                    val cId = selectedCircle?.circleId ?: return@CirclesFeedActions
+                    ShellNavigator.openCircleThread(cId, postId)
+                },
+                onOpenAuthor = { pk -> openAuthor(pk, me) },
+                onLoadPictures = { postId -> loadedPictures = loadedPictures + postId },
+                onPlayVideo = { url, poster -> playingVideo = url to poster },
+                onQuickPostExpand = { quickExpanded = true },
+                onQuickPostCollapse = {
+                    quickPickSeq++
+                    quickSendJob?.cancel()
+                    quickVideoPrePrep?.discard()
+                    quickVideoPrePrep = null
+                    quickVideo = null
+                    quickExpanded = false
                     quickText = ""
-                    ShellToast.show(warn)
-                } else if (safe.length <= maxLen || safe.length < quickText.length) {
-                    quickText = safe
-                }
-            },
-            onQuickPostAddPhoto = {
-                if (!online) {
-                    ShellToast.show(photosOnlineOnly)
-                } else {
-                    picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                }
-            },
-            onQuickPostRemovePhoto = { uriStr ->
-                quickPhotos = quickPhotos.filterNot { it.toString() == uriStr }
-            },
-            onQuickPostSend = {
-                val activeCircle = selectedCircle ?: return@CirclesFeedActions
-                if (quickSending) return@CirclesFeedActions
-                val textToSend = quickText
-                val photosToSend = quickPhotos
-                if (textToSend.isBlank() && photosToSend.isEmpty()) return@CirclesFeedActions
-                if (photosToSend.isNotEmpty() && !online) {
-                    ShellToast.show(photosOnlineOnly)
-                    return@CirclesFeedActions
-                }
-                if (textToSend.trim().length > CircleProtocol.maxCaptionChars(photosToSend.size)) {
-                    ShellToast.show(textTooLong)
-                    return@CirclesFeedActions
-                }
-                quickSending = true
-                scope.launch {
-                    val uploadedUrls = if (photosToSend.isNotEmpty()) {
-                        uploadCirclePhotos(context, photosToSend)
-                    } else {
-                        emptyList()
-                    }
-                    if (uploadedUrls == null) {
-                        quickSending = false
-                        ShellToast.show(photoUploadFailed)
-                        return@launch
-                    }
-                    val sent = withContext(Dispatchers.IO) {
-                        CircleService.sendPost(context, activeCircle.circleId, textToSend, uploadedUrls)
-                    }
-                    quickSending = false
-                    if (sent != null) {
+                    quickPhotos = emptyList()
+                },
+                onQuickPostCancelSend = {
+                    quickSendJob?.cancel()
+                },
+                onQuickPostTextChange = { next ->
+                    val mediaCount = if (quickVideo != null) 1 else quickPhotos.size
+                    val maxLen = CircleProtocol.maxCaptionChars(mediaCount)
+                    val (safe, warn) = FeedKeys.guardPublicInput(next, account.publicKeyHex)
+                    if (warn != null) {
                         quickText = ""
-                        quickPhotos = emptyList()
-                        quickExpanded = false
-                        val toast = if (online) {
-                            context.getString(R.string.p5_circles_toast_sent, selectedName)
-                        } else {
-                            context.getString(R.string.p5_circles_toast_sent_offline, selectedName)
-                        }
-                        ShellToast.show(toast)
-                    } else {
-                        ShellToast.show(sendFailed)
+                        ShellToast.show(warn)
+                    } else if (safe.length <= maxLen || safe.length < quickText.length) {
+                        quickText = safe
                     }
-                }
-            },
+                },
+                onQuickPostAddPhoto = {
+                    if (!online) {
+                        ShellToast.show(mediaOnlineOnly)
+                    } else {
+                        picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                    }
+                },
+                onQuickPostRemovePhoto = { uriStr ->
+                    quickPhotos = quickPhotos.filterNot { it.toString() == uriStr }
+                },
+                onQuickPostRemoveVideo = {
+                    quickPickSeq++
+                    quickVideoPrePrep?.discard()
+                    quickVideoPrePrep = null
+                    quickVideo = null
+                },
+                onQuickPostSend = {
+                    val activeCircle = selectedCircle ?: return@CirclesFeedActions
+                    if (quickSending) return@CirclesFeedActions
+                    val textToSend = quickText
+                    val photosToSend = quickPhotos
+                    val videoToSend = quickVideo
+                    val currentPrePrep = quickVideoPrePrep
+                    val hasMedia = photosToSend.isNotEmpty() || videoToSend != null
+                    if (textToSend.isBlank() && !hasMedia) return@CirclesFeedActions
+                    if (hasMedia && !online) {
+                        ShellToast.show(mediaOnlineOnly)
+                        return@CirclesFeedActions
+                    }
+                    val mediaCount = if (videoToSend != null) 1 else photosToSend.size
+                    if (textToSend.trim().length > CircleProtocol.maxCaptionChars(mediaCount)) {
+                        ShellToast.show(textTooLong)
+                        return@CirclesFeedActions
+                    }
+                    val expectedPub = me
+                    val actionGen = FeedActions.currentGeneration()
+                    quickSending = true
+                    quickStatusBase = if (videoToSend != null) preparingBase else null
+                    quickUploadPct = null
+                    lateinit var jobRef: Job
+                    jobRef = scope.launch {
+                        try {
+                            val uploadedUrls: List<String>? = when {
+                                videoToSend != null -> {
+                                    val session = currentPrePrep ?: VideoPrePrepSession(
+                                        uri = videoToSend.uri,
+                                        previewThumbnailUri = videoToSend.thumbnailUri,
+                                        context = context,
+                                        scope = scope
+                                    ).also { quickVideoPrePrep = it }
+                                    val prepRes = session.awaitPrepared()
+                                    if (!FeedActions.isStillCurrent(actionGen, expectedPub)) return@launch
+                                    when (prepRes) {
+                                        is VideoPrepResult.Failed -> {
+                                            quickVideoPrePrep = null
+                                            ShellToast.show(prepRes.reason)
+                                            return@launch
+                                        }
+                                        is VideoPrepResult.Ok -> {
+                                            quickStatusBase = uploadingBase
+                                            quickUploadPct = null
+                                            when (
+                                                val up = uploadPreparedPrivateVideo(context, prepRes.media) { pct ->
+                                                    quickUploadPct = pct
+                                                }
+                                            ) {
+                                                is PrivateVideoUploadOutcome.Ok -> listOf(up.url)
+                                                is PrivateVideoUploadOutcome.Failed -> {
+                                                    ShellToast.show(up.reason ?: videoUploadFailed)
+                                                    return@launch
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                photosToSend.isNotEmpty() -> uploadCirclePhotos(context, photosToSend)
+                                else -> emptyList()
+                            }
+                            if (!FeedActions.isStillCurrent(actionGen, expectedPub)) return@launch
+                            if (uploadedUrls == null) {
+                                ShellToast.show(photoUploadFailed)
+                                return@launch
+                            }
+                            val sent = withContext(Dispatchers.IO) {
+                                CircleService.sendPost(context, activeCircle.circleId, textToSend, uploadedUrls)
+                            }
+                            if (sent != null) {
+                                quickText = ""
+                                quickPhotos = emptyList()
+                                quickVideo = null
+                                quickVideoPrePrep?.discard()
+                                quickVideoPrePrep = null
+                                quickExpanded = false
+                                val toast = when {
+                                    online -> context.getString(R.string.p5_circles_toast_sent, selectedName)
+                                    radioState.isReady -> context.getString(R.string.p5_circles_toast_sent_offline, selectedName)
+                                    else -> context.getString(R.string.p5_circles_toast_sent_saved_no_radio, selectedName)
+                                }
+                                ShellToast.show(toast)
+                            } else {
+                                ShellToast.show(sendFailed)
+                            }
+                        } finally {
+                            if (quickSendJob === jobRef) {
+                                quickSending = false
+                                quickStatusBase = null
+                                quickUploadPct = null
+                                quickSendJob = null
+                            }
+                        }
+                    }
+                    quickSendJob = jobRef
+                },
             onAcceptInvite = { id ->
                 scope.launch {
                     val invName = invites.firstOrNull { it.circleId == id }
@@ -471,9 +628,18 @@ fun CirclesFeedHost(meshReady: Boolean) {
                         ShellToast.show(context.getString(R.string.p5_circles_toast_msg_deleted))
                     }
                 }
-            }
+            },
+            onFixRadio = { NearbyRadio.onFix?.invoke() }
         )
-    )
+        )
+        playingVideo?.let { (url, poster) ->
+            FullScreenVideo(
+                url = url,
+                onClose = { playingVideo = null },
+                posterUrl = poster
+            )
+        }
+    }
 }
 
 internal fun acceptedRecentDmPubkeys(
@@ -717,12 +883,73 @@ fun CircleThreadHost(circleId: String, postId: String) {
 
     var replyText by remember(postId) { mutableStateOf("") }
     var replyPhotos by remember(postId) { mutableStateOf<List<Uri>>(emptyList()) }
+    var replyVideo by remember(postId) { mutableStateOf<VideoPickPreview?>(null) }
+    var replyVideoPrePrep by remember(postId) { mutableStateOf<VideoPrePrepSession?>(null) }
+    var replySendJob by remember(postId) { mutableStateOf<Job?>(null) }
+    var replyPickSeq by remember(postId) { mutableStateOf(0) }
     var sending by remember(postId) { mutableStateOf(false) }
+    var sendingStatusBase by remember(postId) { mutableStateOf<String?>(null) }
+    var replyUploadPct by remember(postId) { mutableStateOf<Int?>(null) }
     var loadedPictures by remember { mutableStateOf(setOf<String>()) }
+    var playingVideo by remember(postId) { mutableStateOf<Pair<String, String?>?>(null) }
+
+    val replyPrePrepProgress by (replyVideoPrePrep?.progress?.collectAsState() ?: remember { mutableStateOf(null) })
+
+    DisposableEffect(postId, me) {
+        onDispose {
+            replySendJob?.cancel()
+            replyVideoPrePrep?.discard()
+        }
+    }
+
+    val mediaExclusiveHint = context.getString(R.string.p5_media_exclusive_hint)
+    val switchedPhotosHint = context.getString(R.string.p5_media_switched_photos)
+    val preparingBase = context.getString(R.string.p5_video_preparing)
+    val uploadingBase = context.getString(R.string.p5_video_uploading)
+    val videoUploadFailed = context.getString(R.string.p5_video_upload_failed)
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(4)) { uris ->
-        app.kyrn.feed.media.LocalPictureUris.rememberPicked(uris)
-        replyPhotos = (replyPhotos + uris).distinct().take(4)
+        if (sending) return@rememberLauncherForActivityResult
+        when (val selection = MediaPickerLogic.classify(uris) { MediaPickerLogic.resolveMime(context, it) }) {
+            PickedMediaSelection.Empty -> Unit
+            is PickedMediaSelection.Photos -> {
+                replyPickSeq++
+                val hadVideo = replyVideo != null
+                replyVideoPrePrep?.discard()
+                replyVideoPrePrep = null
+                replyVideo = null
+                app.kyrn.feed.media.LocalPictureUris.rememberPicked(selection.uris)
+                replyPhotos = (replyPhotos + selection.uris).distinct().take(4)
+                if (hadVideo) ShellToast.show(switchedPhotosHint)
+            }
+            is PickedMediaSelection.Video -> {
+                val reqSeq = ++replyPickSeq
+                val hadPhotos = replyPhotos.isNotEmpty()
+                scope.launch {
+                    when (val preview = VideoPreparer.inspectForPreview(context, selection.uri)) {
+                        is VideoPreviewResult.Rejected -> {
+                            if (replyPickSeq == reqSeq) ShellToast.show(preview.reason)
+                        }
+                        is VideoPreviewResult.Ok -> {
+                            if (replyPickSeq != reqSeq || sending) {
+                                VideoPreparer.deletePreviewThumbnail(preview.preview.thumbnailUri)
+                                return@launch
+                            }
+                            replyPhotos = emptyList()
+                            replyVideoPrePrep?.discard()
+                            replyVideo = preview.preview
+                            replyVideoPrePrep = VideoPrePrepSession(
+                                uri = selection.uri,
+                                previewThumbnailUri = preview.preview.thumbnailUri,
+                                context = context,
+                                scope = scope
+                            )
+                            if (selection.droppedOthers || hadPhotos) ShellToast.show(mediaExclusiveHint)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     val nowSeconds = System.currentTimeMillis() / 1000L
@@ -744,6 +971,7 @@ fun CircleThreadHost(circleId: String, postId: String) {
             avatarUrl = avatarUrlForPubkey(m.senderPubkey, profiles, me, ownMeta),
             pictures = media.pictures.map { it.url },
             picturesHidden = !autoLoadPictures && m.id !in loadedPictures,
+            video = media.video?.let { VideoUi(it.posterUrl, PostMapping.duration(it.durationSeconds), it.url) },
             replyCount = replyMsgs.size
         )
     }
@@ -764,17 +992,26 @@ fun CircleThreadHost(circleId: String, postId: String) {
                 text = media.text,
                 avatarUrl = avatarUrlForPubkey(r.senderPubkey, profiles, me, ownMeta),
                 pictures = media.pictures.map { it.url },
-                picturesHidden = !autoLoadPictures && r.id !in loadedPictures
+                picturesHidden = !autoLoadPictures && r.id !in loadedPictures,
+                video = media.video?.let { VideoUi(it.posterUrl, PostMapping.duration(it.durationSeconds), it.url) }
             )
         }
     }
 
-    val photosOnlineOnly = context.getString(R.string.p5_circles_toast_photos_online_only)
+    val radioState by NearbyRadio.state.collectAsState()
+    val mediaOnlineOnly = context.getString(R.string.p5_circles_toast_media_online_only)
     val textTooLong = context.getString(R.string.p5_circles_toast_text_too_long)
     val photoUploadFailed = context.getString(R.string.p5_photo_upload_failed)
     val sendFailed = context.getString(R.string.p5_circles_toast_send_failed)
 
     var deletingParent by remember(postId) { mutableStateOf(false) }
+
+    val replyActivePct = if (sending && sendingStatusBase == preparingBase) replyPrePrepProgress else replyUploadPct
+    val effectiveSendingLabel = if (sending && sendingStatusBase != null) {
+        MediaPickerLogic.formatPercentLabel(sendingStatusBase!!, replyActivePct)
+    } else {
+        null
+    }
 
     Box(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
         if (!(deletingParent && parentUi == null)) {
@@ -787,14 +1024,28 @@ fun CircleThreadHost(circleId: String, postId: String) {
                 replies = repliesUi,
                 replyText = replyText,
                 replyPhotos = replyPhotos.map { it.toString() },
-                sending = sending
+                replyHasVideo = replyVideo != null,
+                replyVideoThumb = replyVideo?.thumbnailUri,
+                replyVideoDuration = replyVideo?.formattedDuration,
+                sendingLabel = effectiveSendingLabel,
+                sendingProgress = replyActivePct?.let { it / 100f },
+                canCancelSend = replySendJob?.isActive == true && replyVideo != null,
+                sending = sending,
+                offlineRadioState = if (online) NearbyRadioState.READY else radioState
             ),
             on = CircleThreadActions(
-                onBack = { ShellNavigator.handleBack { false } },
+                onBack = {
+                    replySendJob?.cancel()
+                    replyVideoPrePrep?.discard()
+                    replyVideoPrePrep = null
+                    ShellNavigator.handleBack { false }
+                },
                 onOpenAuthor = { pk -> openAuthor(pk, me) },
                 onLoadPictures = { id -> loadedPictures = loadedPictures + id },
+                onPlayVideo = { url, poster -> playingVideo = url to poster },
                 onReplyTextChange = { next ->
-                    val maxLen = CircleProtocol.maxCaptionChars(replyPhotos.size)
+                    val mediaCount = if (replyVideo != null) 1 else replyPhotos.size
+                    val maxLen = CircleProtocol.maxCaptionChars(mediaCount)
                     val (safe, warn) = FeedKeys.guardPublicInput(next, account.publicKeyHex)
                     if (warn != null) {
                         replyText = ""
@@ -805,50 +1056,119 @@ fun CircleThreadHost(circleId: String, postId: String) {
                 },
                 onAddPhoto = {
                     if (!online) {
-                        ShellToast.show(photosOnlineOnly)
+                        ShellToast.show(mediaOnlineOnly)
                     } else {
-                        picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
                     }
                 },
                 onRemovePhoto = { uriStr ->
                     replyPhotos = replyPhotos.filterNot { it.toString() == uriStr }
                 },
+                onRemoveVideo = {
+                    replyPickSeq++
+                    replyVideoPrePrep?.discard()
+                    replyVideoPrePrep = null
+                    replyVideo = null
+                },
+                onCancelSend = {
+                    replySendJob?.cancel()
+                },
                 onSendReply = {
                     if (sending) return@CircleThreadActions
                     val textToSend = replyText
                     val photosToSend = replyPhotos
-                    if (textToSend.isBlank() && photosToSend.isEmpty()) return@CircleThreadActions
-                    if (photosToSend.isNotEmpty() && !online) {
-                        ShellToast.show(photosOnlineOnly)
+                    val videoToSend = replyVideo
+                    val currentPrePrep = replyVideoPrePrep
+                    val hasMedia = photosToSend.isNotEmpty() || videoToSend != null
+                    if (textToSend.isBlank() && !hasMedia) return@CircleThreadActions
+                    if (hasMedia && !online) {
+                        ShellToast.show(mediaOnlineOnly)
                         return@CircleThreadActions
                     }
-                    if (textToSend.trim().length > CircleProtocol.maxCaptionChars(photosToSend.size)) {
+                    val mediaCount = if (videoToSend != null) 1 else photosToSend.size
+                    if (textToSend.trim().length > CircleProtocol.maxCaptionChars(mediaCount)) {
                         ShellToast.show(textTooLong)
                         return@CircleThreadActions
                     }
+                    val expectedPub = me
+                    val actionGen = FeedActions.currentGeneration()
                     sending = true
-                    scope.launch {
-                        val uploadedUrls = if (photosToSend.isNotEmpty()) {
-                            uploadCirclePhotos(context, photosToSend)
-                        } else {
-                            emptyList()
-                        }
-                        if (uploadedUrls == null) {
-                            sending = false
-                            ShellToast.show(photoUploadFailed)
-                            return@launch
-                        }
-                        val sent = withContext(Dispatchers.IO) {
-                            CircleService.sendReply(context, circleId, postId, textToSend, uploadedUrls)
-                        }
-                        sending = false
-                        if (sent != null) {
-                            replyText = ""
-                            replyPhotos = emptyList()
-                        } else {
-                            ShellToast.show(sendFailed)
+                    sendingStatusBase = if (videoToSend != null) preparingBase else null
+                    replyUploadPct = null
+                    lateinit var jobRef: Job
+                    jobRef = scope.launch {
+                        try {
+                            val uploadedUrls: List<String>? = when {
+                                videoToSend != null -> {
+                                    val session = currentPrePrep ?: VideoPrePrepSession(
+                                        uri = videoToSend.uri,
+                                        previewThumbnailUri = videoToSend.thumbnailUri,
+                                        context = context,
+                                        scope = scope
+                                    ).also { replyVideoPrePrep = it }
+                                    val prepRes = session.awaitPrepared()
+                                    if (!FeedActions.isStillCurrent(actionGen, expectedPub)) return@launch
+                                    when (prepRes) {
+                                        is VideoPrepResult.Failed -> {
+                                            replyVideoPrePrep = null
+                                            ShellToast.show(prepRes.reason)
+                                            return@launch
+                                        }
+                                        is VideoPrepResult.Ok -> {
+                                            sendingStatusBase = uploadingBase
+                                            replyUploadPct = null
+                                            when (
+                                                val up = uploadPreparedPrivateVideo(context, prepRes.media) { pct ->
+                                                    replyUploadPct = pct
+                                                }
+                                            ) {
+                                                is PrivateVideoUploadOutcome.Ok -> listOf(up.url)
+                                                is PrivateVideoUploadOutcome.Failed -> {
+                                                    ShellToast.show(up.reason ?: videoUploadFailed)
+                                                    return@launch
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                photosToSend.isNotEmpty() -> uploadCirclePhotos(context, photosToSend)
+                                else -> emptyList()
+                            }
+                            if (!FeedActions.isStillCurrent(actionGen, expectedPub)) return@launch
+                            if (uploadedUrls == null) {
+                                ShellToast.show(photoUploadFailed)
+                                return@launch
+                            }
+                            val sent = withContext(Dispatchers.IO) {
+                                CircleService.sendReply(context, circleId, postId, textToSend, uploadedUrls)
+                            }
+                            if (sent != null) {
+                                replyText = ""
+                                replyPhotos = emptyList()
+                                replyVideo = null
+                                replyVideoPrePrep?.discard()
+                                replyVideoPrePrep = null
+                                if (!online) {
+                                    val toast = if (radioState.isReady) {
+                                        context.getString(R.string.p5_circles_toast_sent_offline, circleName)
+                                    } else {
+                                        context.getString(R.string.p5_circles_toast_sent_saved_no_radio, circleName)
+                                    }
+                                    ShellToast.show(toast)
+                                }
+                            } else {
+                                ShellToast.show(sendFailed)
+                            }
+                        } finally {
+                            if (replySendJob === jobRef) {
+                                sending = false
+                                sendingStatusBase = null
+                                replyUploadPct = null
+                                replySendJob = null
+                            }
                         }
                     }
+                    replySendJob = jobRef
                 },
                 onDeleteMessage = { msgId ->
                     val isParent = msgId.equals(postId, ignoreCase = true)
@@ -866,8 +1186,16 @@ fun CircleThreadHost(circleId: String, postId: String) {
                             deletingParent = false
                         }
                     }
-                }
+                },
+                onFixRadio = { NearbyRadio.onFix?.invoke() }
             )
+            )
+        }
+        playingVideo?.let { (url, poster) ->
+            FullScreenVideo(
+                url = url,
+                onClose = { playingVideo = null },
+                posterUrl = poster
             )
         }
     }

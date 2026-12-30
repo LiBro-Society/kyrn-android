@@ -40,8 +40,7 @@ class BurstStagingSession internal constructor(
     private val maxPostsPerAuthor: Int,
     private val maxPqPrekeysPerPeer: Int,
     private val maxKaspaPerPeer: Int,
-    private val knownPersistedIds: Set<String>,
-    persistedAuthorPostCounts: Map<String, Int>
+    private val knownPersistedIds: Set<String>
 ) {
     private val lock = Any()
     private val staged = LinkedHashMap<String, StoredEnvelope>()
@@ -49,13 +48,37 @@ class BurstStagingSession internal constructor(
     private var giftWrapCount = 0
     private var pqPrekeyCount = 0
     private var kaspaCount = 0
-    private val authorPostCounts = HashMap<String, Int>(persistedAuthorPostCounts)
+    private val authorPostBuckets = HashMap<String, MutableList<String>>()
 
     fun stage(envelope: StoredEnvelope, nowSec: Long): StageOutcome = synchronized(lock) {
         if (envelope.expiresAtSec <= nowSec) return StageOutcome.EXPIRED
         val idHex = envelope.envIdHex
         if (idHex in staged || idHex in knownPersistedIds) return StageOutcome.DUPLICATE
-        if (staged.size >= maxEnvelopes || stagedBytes + envelope.bodySize > maxBytes) {
+        val normTarget = envelope.targetPeerId?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        val normAuthor = envelope.authorPubkeyHex?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        var replacedId: String? = null
+        var replacedBytes = 0
+        if (envelope.envType == LinkEnvelope.ENV_NEARBY_POST_KIND1 &&
+            !envelope.isDeletion &&
+            !envelope.noReGossip &&
+            normTarget == null &&
+            normAuthor != null
+        ) {
+            val bucketKey = "$normAuthor:${if (envelope.isBoardPost) 1 else 0}"
+            val bucket = authorPostBuckets[bucketKey]
+            if (bucket != null && bucket.size >= maxPostsPerAuthor) {
+                val oldestId = bucket.minByOrNull { staged[it]?.createdAtSec ?: Long.MAX_VALUE }
+                val oldestEnv = oldestId?.let { staged[it] }
+                if (oldestEnv == null || envelope.createdAtSec <= oldestEnv.createdAtSec) {
+                    return StageOutcome.RATE_LIMITED
+                }
+                replacedId = oldestId
+                replacedBytes = oldestEnv.bodySize
+            }
+        }
+        val effectiveCount = staged.size - (if (replacedId != null) 1 else 0)
+        val effectiveBytes = stagedBytes - replacedBytes
+        if (effectiveCount >= maxEnvelopes || effectiveBytes + envelope.bodySize > maxBytes) {
             return StageOutcome.BUFFER_FULL
         }
         if (envelope.envType == LinkEnvelope.ENV_GIFT_WRAP_1059) {
@@ -67,13 +90,20 @@ class BurstStagingSession internal constructor(
         if (envelope.envType == LinkEnvelope.ENV_KASPA_HANDOFF_OR_RECEIPT) {
             if (kaspaCount >= maxKaspaPerPeer) return StageOutcome.RATE_LIMITED
         }
-        if (envelope.envType == LinkEnvelope.ENV_NEARBY_POST_KIND1 && !envelope.isDeletion) {
-            val author = envelope.authorPubkeyHex
-            if (author != null) {
-                val existing = authorPostCounts[author] ?: 0
-                if (existing >= maxPostsPerAuthor) return StageOutcome.RATE_LIMITED
-                authorPostCounts[author] = existing + 1
+        if (envelope.envType == LinkEnvelope.ENV_NEARBY_POST_KIND1 &&
+            !envelope.isDeletion &&
+            !envelope.noReGossip &&
+            normTarget == null &&
+            normAuthor != null
+        ) {
+            val bucketKey = "$normAuthor:${if (envelope.isBoardPost) 1 else 0}"
+            val bucket = authorPostBuckets.getOrPut(bucketKey) { ArrayList() }
+            if (replacedId != null) {
+                staged.remove(replacedId)
+                stagedBytes -= replacedBytes
+                bucket.remove(replacedId)
             }
+            bucket.add(idHex)
         }
         when (envelope.envType) {
             LinkEnvelope.ENV_GIFT_WRAP_1059 -> giftWrapCount++
@@ -97,6 +127,7 @@ class BurstStagingSession internal constructor(
         giftWrapCount = 0
         pqPrekeyCount = 0
         kaspaCount = 0
+        authorPostBuckets.clear()
         copy
     }
 
@@ -106,6 +137,7 @@ class BurstStagingSession internal constructor(
         giftWrapCount = 0
         pqPrekeyCount = 0
         kaspaCount = 0
+        authorPostBuckets.clear()
     }
 }
 
@@ -225,22 +257,15 @@ class EnvelopeQueue(
 
     fun openStagingSession(nowSec: Long = clockSec()): BurstStagingSession = synchronized(lock) {
         val knownIds = HashSet<String>()
-        val authorCounts = HashMap<String, Int>()
         if (!corrupt && hasExistingDbLocked()) {
             try {
                 val db = openDbLocked()
                 db.rawQuery(
-                    "SELECT env_id, env_type, is_deletion, author_pubkey FROM $TABLE_NAME WHERE expires_at_sec > ?",
+                    "SELECT env_id FROM $TABLE_NAME WHERE expires_at_sec > ?",
                     arrayOf(nowSec.toString())
                 ).use { c ->
                     while (c.moveToNext()) {
                         knownIds.add(c.getString(0))
-                        val envType = c.getInt(1).toUByte()
-                        val isDeletion = c.getInt(2) != 0
-                        if (envType == LinkEnvelope.ENV_NEARBY_POST_KIND1 && !isDeletion && !c.isNull(3)) {
-                            val author = c.getString(3)
-                            authorCounts[author] = (authorCounts[author] ?: 0) + 1
-                        }
                     }
                 }
             } catch (e: SQLiteDatabaseCorruptException) {
@@ -256,8 +281,7 @@ class EnvelopeQueue(
             maxPostsPerAuthor = maxPostsPerAuthor,
             maxPqPrekeysPerPeer = maxPqPrekeysPerPeer,
             maxKaspaPerPeer = maxKaspaPerPeer,
-            knownPersistedIds = knownIds,
-            persistedAuthorPostCounts = authorCounts
+            knownPersistedIds = knownIds
         )
     }
 
@@ -382,30 +406,64 @@ class EnvelopeQueue(
         if (corrupt || limit <= 0 || !hasExistingDbLocked()) return emptyList()
         val capped = minOf(limit, LinkFrameCodec.MAX_ID_COUNT)
         val normPeer = remotePeerId?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        val targetClause = if (normPeer != null) {
+            "(target_peer_id IS NULL OR target_peer_id = ?)"
+        } else {
+            "target_peer_id IS NULL"
+        }
         try {
             val db = openDbLocked()
-            val query = if (normPeer != null) {
-                "SELECT env_id FROM $TABLE_NAME WHERE expires_at_sec > ? AND no_regossip = 0 " +
-                    "AND (target_peer_id IS NULL OR target_peer_id = ?) " +
-                    "ORDER BY priority ASC, received_seq DESC LIMIT ?"
-            } else {
-                "SELECT env_id FROM $TABLE_NAME WHERE expires_at_sec > ? AND no_regossip = 0 " +
-                    "AND target_peer_id IS NULL " +
-                    "ORDER BY priority ASC, received_seq DESC LIMIT ?"
-            }
-            val args = if (normPeer != null) {
-                arrayOf(nowSec.toString(), normPeer, capped.toString())
-            } else {
-                arrayOf(nowSec.toString(), capped.toString())
-            }
-            db.rawQuery(query, args).use { c ->
-                val out = ArrayList<ByteArray>(c.count)
-                while (c.moveToNext()) {
-                    val bytes = hexToBytes32(c.getString(0)) ?: continue
-                    out.add(bytes)
+            val out = ArrayList<ByteArray>(capped)
+            val seenHex = HashSet<String>(capped * 2)
+
+            fun appendFromCursor(query: String, args: Array<String>) {
+                if (out.size >= capped) return
+                db.rawQuery(query, args).use { c ->
+                    while (c.moveToNext() && out.size < capped) {
+                        val hex = c.getString(0)
+                        if (!seenHex.add(hex)) continue
+                        val bytes = hexToBytes32(hex) ?: continue
+                        out.add(bytes)
+                    }
                 }
-                out
             }
+
+            if (capped >= 3) {
+                val tier0Quota = minOf(HAVE_MIN_TIER0, capped / 4).coerceAtLeast(1)
+                val tier1Quota = minOf(HAVE_MIN_TIER1, (capped * 3) / 8).coerceAtLeast(1)
+                val tier2Quota = (capped - tier0Quota - tier1Quota).coerceAtLeast(1)
+                val tierQuotas = arrayOf(
+                    EnvelopePriority.TIER_0.tier to tier0Quota,
+                    EnvelopePriority.TIER_1.tier to tier1Quota,
+                    EnvelopePriority.TIER_2.tier to tier2Quota
+                )
+                val tierQuery =
+                    "SELECT env_id FROM $TABLE_NAME WHERE expires_at_sec > ? AND no_regossip = 0 " +
+                        "AND priority = ? AND $targetClause " +
+                        "ORDER BY received_seq DESC LIMIT ?"
+                for ((tier, quota) in tierQuotas) {
+                    val args = if (normPeer != null) {
+                        arrayOf(nowSec.toString(), tier.toString(), normPeer, quota.toString())
+                    } else {
+                        arrayOf(nowSec.toString(), tier.toString(), quota.toString())
+                    }
+                    appendFromCursor(tierQuery, args)
+                }
+            }
+
+            if (out.size < capped) {
+                val backfillQuery =
+                    "SELECT env_id FROM $TABLE_NAME WHERE expires_at_sec > ? AND no_regossip = 0 " +
+                        "AND $targetClause " +
+                        "ORDER BY priority ASC, received_seq DESC LIMIT ?"
+                val backfillArgs = if (normPeer != null) {
+                    arrayOf(nowSec.toString(), normPeer, capped.toString())
+                } else {
+                    arrayOf(nowSec.toString(), capped.toString())
+                }
+                appendFromCursor(backfillQuery, backfillArgs)
+            }
+            out
         } catch (e: SQLiteDatabaseCorruptException) {
             corrupt = true
             emptyList()
@@ -668,29 +726,96 @@ class EnvelopeQueue(
             return EnqueueOutcome.ALREADY_PRESENT
         }
 
+        val normTarget = env.targetPeerId?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        val normAuthor = env.authorPubkeyHex?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+
         var replacePrekeyAuthor: String? = null
-        if (env.envType == LinkEnvelope.ENV_PQ_PREKEY_30078 && env.authorPubkeyHex != null) {
+        if (env.envType == LinkEnvelope.ENV_PQ_PREKEY_30078 && normAuthor != null) {
             val latestExistingCreatedAt = db.rawQuery(
                 "SELECT MAX(created_at_sec) FROM $TABLE_NAME WHERE env_type = ? AND author_pubkey = ?",
-                arrayOf(LinkEnvelope.ENV_PQ_PREKEY_30078.toInt().toString(), env.authorPubkeyHex)
+                arrayOf(LinkEnvelope.ENV_PQ_PREKEY_30078.toInt().toString(), normAuthor)
             ).use { if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else null }
             if (latestExistingCreatedAt != null) {
                 if (latestExistingCreatedAt >= env.createdAtSec) {
                     return EnqueueOutcome.REJECTED
                 }
-                replacePrekeyAuthor = env.authorPubkeyHex
+                replacePrekeyAuthor = normAuthor
             }
         }
 
-        if (env.envType == LinkEnvelope.ENV_NEARBY_POST_KIND1 && !env.isDeletion && env.authorPubkeyHex != null) {
-            val existingCount = db.rawQuery(
-                "SELECT COUNT(*) FROM $TABLE_NAME WHERE env_type = ? AND is_deletion = 0 AND author_pubkey = ?",
-                arrayOf(LinkEnvelope.ENV_NEARBY_POST_KIND1.toInt().toString(), env.authorPubkeyHex)
-            ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
-            if (existingCount >= maxPostsPerAuthor) return EnqueueOutcome.REJECTED
+        val prePlannedEvictions = ArrayList<Pair<String, Long>>()
+        if (env.envType == LinkEnvelope.ENV_NEARBY_POST_KIND1 && !env.isDeletion) {
+            if (!env.noReGossip && normTarget == null && normAuthor != null) {
+                data class AuthorPostRow(val id: String, val createdAtSec: Long, val bodySize: Long)
+                val existingRows = ArrayList<AuthorPostRow>()
+                db.rawQuery(
+                    "SELECT env_id, created_at_sec, body_size FROM $TABLE_NAME " +
+                        "WHERE env_type = ? AND is_deletion = 0 AND is_board = ? " +
+                        "AND no_regossip = 0 AND target_peer_id IS NULL AND author_pubkey = ? " +
+                        "ORDER BY created_at_sec ASC, received_seq ASC",
+                    arrayOf(
+                        LinkEnvelope.ENV_NEARBY_POST_KIND1.toInt().toString(),
+                        if (env.isBoardPost) "1" else "0",
+                        normAuthor
+                    )
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        existingRows.add(AuthorPostRow(c.getString(0), c.getLong(1), c.getLong(2)))
+                    }
+                }
+                if (existingRows.size >= maxPostsPerAuthor) {
+                    val evictCount = existingRows.size - maxPostsPerAuthor + 1
+                    val thresholdTs = existingRows[evictCount - 1].createdAtSec
+                    val newerEnough = env.createdAtSec > thresholdTs ||
+                        (isLocal && env.createdAtSec >= thresholdTs)
+                    if (!newerEnough) return EnqueueOutcome.REJECTED
+                    for (i in 0 until evictCount) {
+                        prePlannedEvictions.add(existingRows[i].id to existingRows[i].bodySize)
+                    }
+                }
+            } else if (normTarget != null) {
+                val existingRows = ArrayList<Pair<String, Long>>()
+                val localFilter = if (!isLocal) "AND is_local = 0 " else ""
+                db.rawQuery(
+                    "SELECT env_id, body_size FROM $TABLE_NAME " +
+                        "WHERE env_type = ? AND is_deletion = 0 AND target_peer_id = ? $localFilter" +
+                        "ORDER BY received_seq ASC",
+                    arrayOf(LinkEnvelope.ENV_NEARBY_POST_KIND1.toInt().toString(), normTarget)
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        existingRows.add(c.getString(0) to c.getLong(1))
+                    }
+                }
+                if (existingRows.size >= MAX_DIRECTED_FEED_PER_PEER) {
+                    val evictCount = existingRows.size - MAX_DIRECTED_FEED_PER_PEER + 1
+                    for (i in 0 until evictCount) {
+                        prePlannedEvictions.add(existingRows[i])
+                    }
+                }
+            } else if (env.noReGossip) {
+                val existingRows = ArrayList<Pair<String, Long>>()
+                val localFilter = if (!isLocal) "AND is_local = 0 " else ""
+                db.rawQuery(
+                    "SELECT env_id, body_size FROM $TABLE_NAME " +
+                        "WHERE env_type = ? AND is_deletion = 0 AND no_regossip = 1 " +
+                        "AND target_peer_id IS NULL $localFilter" +
+                        "ORDER BY received_seq ASC",
+                    arrayOf(LinkEnvelope.ENV_NEARBY_POST_KIND1.toInt().toString())
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        existingRows.add(c.getString(0) to c.getLong(1))
+                    }
+                }
+                if (existingRows.size >= MAX_NOREGOSSIP_POSTS) {
+                    val evictCount = existingRows.size - MAX_NOREGOSSIP_POSTS + 1
+                    for (i in 0 until evictCount) {
+                        prePlannedEvictions.add(existingRows[i])
+                    }
+                }
+            }
         }
 
-        if (!ensureCapacityLocked(db, env.priority, env.bodySize.toLong(), isLocal)) {
+        if (!ensureCapacityLocked(db, env.priority, env.bodySize.toLong(), isLocal, prePlannedEvictions)) {
             return EnqueueOutcome.REJECTED
         }
 
@@ -709,11 +834,10 @@ class EnvelopeQueue(
             put("priority", env.priority.tier)
             put("created_at_sec", env.createdAtSec)
             put("expires_at_sec", env.expiresAtSec)
-            if (env.authorPubkeyHex != null) put("author_pubkey", env.authorPubkeyHex) else putNull("author_pubkey")
+            if (normAuthor != null) put("author_pubkey", normAuthor) else putNull("author_pubkey")
             put("is_board", if (env.isBoardPost) 1 else 0)
             put("is_deletion", if (env.isDeletion) 1 else 0)
             put("is_local", if (isLocal) 1 else 0)
-            val normTarget = env.targetPeerId?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
             if (normTarget != null) put("target_peer_id", normTarget) else putNull("target_peer_id")
             put("no_regossip", if (env.noReGossip) 1 else 0)
             put("body", env.body)
@@ -731,7 +855,8 @@ class EnvelopeQueue(
         db: SQLiteDatabase,
         incomingPriority: EnvelopePriority,
         incomingBytes: Long,
-        isLocal: Boolean
+        isLocal: Boolean,
+        prePlannedEvictions: List<Pair<String, Long>> = emptyList()
     ): Boolean {
         if (incomingBytes > maxStoredBytes) return false
         val currentCount = db.rawQuery("SELECT COUNT(*) FROM $TABLE_NAME", null)
@@ -739,27 +864,46 @@ class EnvelopeQueue(
         val currentBytes = db.rawQuery("SELECT COALESCE(SUM(body_size), 0) FROM $TABLE_NAME", null)
             .use { if (it.moveToFirst()) it.getLong(0) else 0L }
 
-        if (currentCount + 1 <= maxStoredEnvelopes && currentBytes + incomingBytes <= maxStoredBytes) {
+        val toEvict = ArrayList<String>(prePlannedEvictions.size)
+        val prePlannedSet = HashSet<String>(prePlannedEvictions.size)
+        var simulatedCount = currentCount
+        var simulatedBytes = currentBytes
+        for ((evictId, evictBytes) in prePlannedEvictions) {
+            if (prePlannedSet.add(evictId)) {
+                toEvict.add(evictId)
+                simulatedCount--
+                simulatedBytes -= evictBytes
+            }
+        }
+
+        if (simulatedCount + 1 <= maxStoredEnvelopes && simulatedBytes + incomingBytes <= maxStoredBytes) {
+            for (candidateId in toEvict) {
+                db.delete(TABLE_NAME, "env_id = ?", arrayOf(candidateId))
+            }
             return true
         }
 
-        val toEvict = ArrayList<String>()
-        var simulatedCount = currentCount
-        var simulatedBytes = currentBytes
-        val whereClause = if (!isLocal && incomingPriority == EnvelopePriority.TIER_0) {
-            "priority >= ? AND NOT (priority = 0 AND is_local = 1)"
+        val whereClause = if (!isLocal) {
+            "priority >= ? AND NOT (priority = ? AND is_local = 1)"
         } else {
             "priority >= ?"
         }
+        val whereArgs = if (!isLocal) {
+            arrayOf(incomingPriority.tier.toString(), incomingPriority.tier.toString())
+        } else {
+            arrayOf(incomingPriority.tier.toString())
+        }
         db.rawQuery(
             "SELECT env_id, body_size FROM $TABLE_NAME WHERE $whereClause " +
-                "ORDER BY priority DESC, received_seq ASC",
-            arrayOf(incomingPriority.tier.toString())
+                "ORDER BY priority DESC, no_regossip DESC, is_local ASC, received_seq ASC",
+            whereArgs
         ).use { c ->
             while (c.moveToNext() &&
                 (simulatedCount + 1 > maxStoredEnvelopes || simulatedBytes + incomingBytes > maxStoredBytes)
             ) {
-                toEvict.add(c.getString(0))
+                val candidateId = c.getString(0)
+                if (candidateId in prePlannedSet) continue
+                toEvict.add(candidateId)
                 simulatedCount--
                 simulatedBytes -= c.getLong(1)
             }
@@ -818,6 +962,10 @@ class EnvelopeQueue(
         const val MAX_STAGED_BYTES = 1024 * 1024
         const val MAX_GIFT_WRAPS_PER_PEER = 16
         const val MAX_POSTS_PER_AUTHOR = 5
+        const val MAX_DIRECTED_FEED_PER_PEER = 50
+        const val MAX_NOREGOSSIP_POSTS = 64
+        const val HAVE_MIN_TIER0 = 16
+        const val HAVE_MIN_TIER1 = 24
         const val MAX_PQ_PREKEYS_PER_PEER = 8
         const val MAX_KASPA_PER_PEER = 4
 

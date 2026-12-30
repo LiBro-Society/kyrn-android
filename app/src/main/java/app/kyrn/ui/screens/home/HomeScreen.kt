@@ -74,7 +74,7 @@ import app.kyrn.ui.screens.post.PostStatus
 
 enum class FeedTab { Following, ForYou, Circles }
 
-enum class NetworkNote { Online, OfflineNearby, Offline }
+enum class NetworkNote { Online, OfflineNearby, OfflinePeers, BluetoothOff, NearbyOff, Offline }
 
 enum class FeedContent { Loading, Empty, List }
 
@@ -205,6 +205,21 @@ private fun HomeTopBar(
                 NetworkNote.OfflineNearby -> NetworkPill(
                     text = stringResource(R.string.l1_offline_nearby),
                     dotColor = c.accent,
+                    onClick = on.onNetworkNote
+                )
+                NetworkNote.OfflinePeers -> NetworkPill(
+                    text = stringResource(R.string.l1_offline_peers),
+                    dotColor = c.accent,
+                    onClick = on.onNetworkNote
+                )
+                NetworkNote.BluetoothOff -> NetworkPill(
+                    text = stringResource(R.string.l1_offline_bt_off),
+                    dotColor = c.warn,
+                    onClick = on.onNetworkNote
+                )
+                NetworkNote.NearbyOff -> NetworkPill(
+                    text = stringResource(R.string.l1_offline_nearby_off),
+                    dotColor = c.warn,
                     onClick = on.onNetworkNote
                 )
                 NetworkNote.Offline -> NetworkPill(

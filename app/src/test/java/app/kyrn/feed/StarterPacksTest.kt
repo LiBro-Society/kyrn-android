@@ -141,4 +141,99 @@ class StarterPacksTest {
             StarterPacks.fallbackFor(StarterPacks.Region.KO)
         )
     }
+
+    @Test
+    fun resolveLocationCoversAllContinentsWithEnUsUi() {
+        val cases = listOf(
+            Triple("en", "US", "Asia/Manila") to ("PH" to StarterPacks.Region.SEA),
+            Triple("en", "US", "Asia/Jakarta") to ("ID" to StarterPacks.Region.SEA),
+            Triple("en", "US", "Asia/Kuala_Lumpur") to ("MY" to StarterPacks.Region.SEA),
+            Triple("en", "US", "Asia/Singapore") to ("SG" to StarterPacks.Region.SEA),
+            Triple("en", "US", "Asia/Tokyo") to ("JP" to StarterPacks.Region.JA),
+            Triple("en", "US", "Asia/Seoul") to ("KR" to StarterPacks.Region.KO),
+            Triple("en", "US", "Asia/Taipei") to ("TW" to StarterPacks.Region.ZH),
+            Triple("en", "US", "Asia/Kolkata") to ("IN" to StarterPacks.Region.SOUTH_ASIA),
+            Triple("en", "US", "Australia/Sydney") to ("AU" to StarterPacks.Region.OC),
+            Triple("en", "US", "Pacific/Auckland") to ("NZ" to StarterPacks.Region.OC),
+            Triple("en", "US", "America/New_York") to ("US" to StarterPacks.Region.EN_GLOBAL),
+            Triple("en", "US", "Europe/London") to ("GB" to StarterPacks.Region.EN_GLOBAL),
+            Triple("en", "US", "America/Toronto") to ("CA" to StarterPacks.Region.EN_GLOBAL),
+            Triple("en", "US", "America/Sao_Paulo") to ("BR" to StarterPacks.Region.PT),
+            Triple("en", "US", "America/Mexico_City") to ("MX" to StarterPacks.Region.ES),
+            Triple("en", "US", "America/Argentina/Buenos_Aires") to ("AR" to StarterPacks.Region.ES),
+            Triple("en", "US", "America/Jamaica") to ("JM" to StarterPacks.Region.LATAM),
+            Triple("en", "US", "Europe/Berlin") to ("DE" to StarterPacks.Region.DE),
+            Triple("en", "US", "Europe/Paris") to ("FR" to StarterPacks.Region.FR),
+            Triple("en", "US", "Europe/Rome") to ("IT" to StarterPacks.Region.EU),
+            Triple("en", "US", "Europe/Amsterdam") to ("NL" to StarterPacks.Region.EU),
+            Triple("en", "US", "Europe/Warsaw") to ("PL" to StarterPacks.Region.EU),
+            Triple("en", "US", "Europe/Istanbul") to ("TR" to StarterPacks.Region.EU),
+            Triple("en", "US", "Africa/Lagos") to ("NG" to StarterPacks.Region.AF),
+            Triple("en", "US", "Africa/Johannesburg") to ("ZA" to StarterPacks.Region.AF),
+            Triple("en", "US", "Africa/Nairobi") to ("KE" to StarterPacks.Region.AF),
+            Triple("en", "US", "Africa/Cairo") to ("EG" to StarterPacks.Region.AR),
+            Triple("en", "US", "Asia/Riyadh") to ("SA" to StarterPacks.Region.AR),
+            Triple("en", "US", "Asia/Dubai") to ("AE" to StarterPacks.Region.AR)
+        )
+        for ((input, expected) in cases) {
+            val (lang, ctry, tz) = input
+            val (expCountry, expRegion) = expected
+            val loc = StarterPacks.resolveLocation(lang, ctry, tz)
+            assertEquals("country for $input", expCountry, loc.countryCode)
+            assertEquals("region for $input", expRegion, loc.macroRegion)
+        }
+    }
+
+    @Test
+    fun resolveLocationFallsBackCleanlyOnUnknownOrInvalidCountry() {
+        val unknown = StarterPacks.resolveLocation("en", "", "UTC")
+        assertNull(unknown.countryCode)
+        assertNull(unknown.countryDTag)
+        assertEquals(StarterPacks.Region.EN_GLOBAL, unknown.macroRegion)
+        assertEquals("none|starter-en", unknown.cacheKey)
+        assertEquals(listOf("en", "global"), unknown.regionLabels)
+
+        val invalid = StarterPacks.resolveLocation("en", "1A!", "UTC")
+        assertNull(invalid.countryCode)
+        assertNull(invalid.countryDTag)
+
+        val localeFallback = StarterPacks.resolveLocation("en", "it", "UTC")
+        assertEquals("IT", localeFallback.countryCode)
+        assertEquals("starter-cc-it", localeFallback.countryDTag)
+        assertEquals(StarterPacks.Region.EU, localeFallback.macroRegion)
+    }
+
+    @Test
+    fun threeTierDTagsAndRegionLabelsFollowPriorityOrder() {
+        val ph = StarterPacks.resolveLocation("en", "US", "Asia/Manila")
+        assertEquals(listOf("starter-cc-ph", "starter-sea", "starter-global"), StarterPacks.dTagsFor(ph))
+        assertEquals(listOf("cc-ph", "sea", "global"), StarterPacks.regionLabelsFor(ph))
+        assertEquals("starter-cc-ph|starter-sea", ph.cacheKey)
+
+        val ng = StarterPacks.resolveLocation("en", "US", "Africa/Lagos")
+        assertEquals(listOf("starter-cc-ng", "starter-af", "starter-global"), StarterPacks.dTagsFor(ng))
+        assertEquals(listOf("cc-ng", "af", "global"), StarterPacks.regionLabelsFor(ng))
+        assertEquals("starter-cc-ng|starter-af", ng.cacheKey)
+    }
+
+    @Test
+    fun globalMacroProducesDeduplicatedLabels() {
+        val loc = StarterPacks.ResolvedLocation(countryCode = null, macroRegion = StarterPacks.Region.GLOBAL)
+        assertEquals(listOf("starter-global"), StarterPacks.dTagsFor(loc))
+        assertEquals(listOf("global"), loc.regionLabels)
+    }
+
+    @Test
+    fun torModeOmitsCountryTagsAndPublicFallbackNeverSendsRegionTags() {
+        val ph = StarterPacks.resolveLocation("en", "US", "Asia/Manila")
+        assertEquals(listOf("starter-sea", "starter-global"), StarterPacks.dTagsFor(ph, includeCountry = false))
+        assertEquals(listOf("sea", "global"), StarterPacks.regionLabelsFor(ph, includeCountry = false))
+        assertEquals("starter-cc-ph|starter-sea", ph.cacheKey(includeCountry = true))
+        assertEquals("tor|starter-sea", ph.cacheKey(includeCountry = false))
+
+        assertEquals(emptyList<String>(), StarterPacks.fallbackDTagsForPublicRelays(setOf("starter-global")))
+        assertEquals(emptyList<String>(), StarterPacks.fallbackDTagsForPublicRelays(setOf("starter-global", "starter-sea")))
+        assertEquals(listOf("starter-global"), StarterPacks.fallbackDTagsForPublicRelays(emptySet()))
+        assertEquals(listOf("starter-global"), StarterPacks.fallbackDTagsForPublicRelays(setOf("starter-sea")))
+    }
 }

@@ -1,5 +1,9 @@
 package app.kyrn.shell
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,10 +44,20 @@ import app.kyrn.feed.NostrEntityLinks
 import app.kyrn.feed.OutboxStatus
 import app.kyrn.feed.PostStatusKind
 import app.kyrn.feed.ProfileMetadata
+import app.kyrn.feed.media.ExifStripper
+import app.kyrn.feed.media.LocalPictureUris
+import app.kyrn.feed.media.NoteMediaExtractor
+import app.kyrn.feed.media.PhotoPostLogic
 import app.kyrn.feed.media.PhotoPostQueue
 import app.kyrn.feed.media.PictureSettings
 import app.kyrn.feed.media.PostMediaCache
+import app.kyrn.feed.media.VideoPickPreview
+import app.kyrn.feed.media.VideoPrepResult
+import app.kyrn.feed.media.VideoPreparer
+import app.kyrn.feed.media.VideoPreviewResult
+import app.kyrn.feed.media.localFileUri
 import app.kyrn.feed.ui.PostMapping
+import app.kyrn.ui.screens.post.VideoUi
 import app.kyrn.kaspa.KaspaPreferenceManager
 import app.kyrn.kaspa.KaspaWalletRuntime
 import app.kyrn.ui.kit.BackButton
@@ -52,6 +66,7 @@ import app.kyrn.ui.screens.thread.ThreadActions
 import app.kyrn.ui.screens.thread.ThreadScreen
 import app.kyrn.ui.screens.thread.ThreadUiState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.DateFormat
@@ -111,8 +126,74 @@ fun ThreadHost() {
     val ownJson by FeedAccount.ownProfileJson.collectAsState()
     val autoLoad by PictureSettings.autoLoad.collectAsState()
     var replyText by remember(postId) { mutableStateOf("") }
+    var replyPhotos by remember(postId) { mutableStateOf<List<Uri>>(emptyList()) }
+    var replyVideo by remember(postId) { mutableStateOf<VideoPickPreview?>(null) }
+    var replyVideoPrePrep by remember(postId) { mutableStateOf<VideoPrePrepSession?>(null) }
+    var sendJob by remember(postId) { mutableStateOf<Job?>(null) }
+    var pickSeq by remember(postId) { mutableStateOf(0) }
     var sendingReply by remember(postId) { mutableStateOf(false) }
+    var sendingLabel by remember(postId) { mutableStateOf<String?>(null) }
+    var imetaVersion by remember(postId) { mutableStateOf(0) }
     var loadedPictures by remember(postId) { mutableStateOf(setOf<String>()) }
+
+    val replyPrePrepProgress by (replyVideoPrePrep?.progress?.collectAsState() ?: remember { mutableStateOf(null) })
+
+    DisposableEffect(postId) {
+        onDispose {
+            sendJob?.cancel()
+            replyVideoPrePrep?.discard()
+        }
+    }
+
+    val mediaExclusiveHint = context.getString(R.string.p5_media_exclusive_hint)
+    val switchedPhotosHint = context.getString(R.string.p5_media_switched_photos)
+    val mediaOfflineToast = context.getString(R.string.p5_toast_media_offline)
+    val preparingBase = context.getString(R.string.p5_video_preparing)
+    val videoQueueFull = context.getString(R.string.p5_video_queue_full)
+
+    val replyMediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(4)) { uris ->
+        if (sendingReply) return@rememberLauncherForActivityResult
+        when (val selection = MediaPickerLogic.classify(uris) { MediaPickerLogic.resolveMime(context, it) }) {
+            PickedMediaSelection.Empty -> Unit
+            is PickedMediaSelection.Photos -> {
+                pickSeq++
+                val hadVideo = replyVideo != null
+                replyVideoPrePrep?.discard()
+                replyVideoPrePrep = null
+                replyVideo = null
+                LocalPictureUris.rememberPicked(selection.uris)
+                replyPhotos = (replyPhotos + selection.uris).distinct().take(4)
+                if (hadVideo) ShellToast.show(switchedPhotosHint)
+            }
+            is PickedMediaSelection.Video -> {
+                val reqSeq = ++pickSeq
+                val hadPhotos = replyPhotos.isNotEmpty()
+                scope.launch {
+                    when (val preview = VideoPreparer.inspectForPreview(context, selection.uri)) {
+                        is VideoPreviewResult.Rejected -> {
+                            if (pickSeq == reqSeq) ShellToast.show(preview.reason)
+                        }
+                        is VideoPreviewResult.Ok -> {
+                            if (pickSeq != reqSeq || sendingReply) {
+                                VideoPreparer.deletePreviewThumbnail(preview.preview.thumbnailUri)
+                                return@launch
+                            }
+                            replyPhotos = emptyList()
+                            replyVideoPrePrep?.discard()
+                            replyVideo = preview.preview
+                            replyVideoPrePrep = VideoPrePrepSession(
+                                uri = selection.uri,
+                                previewThumbnailUri = preview.preview.thumbnailUri,
+                                context = context,
+                                scope = scope
+                            )
+                            if (selection.droppedOthers || hadPhotos) ShellToast.show(mediaExclusiveHint)
+                        }
+                    }
+                }
+            }
+        }
+    }
     var fetchedRoot by remember(postId) { mutableStateOf<FeedPost?>(null) }
     var fetchingRoot by remember(postId) { mutableStateOf(false) }
     var wasLoadedRoot by remember(postId) { mutableStateOf(false) }
@@ -214,10 +295,15 @@ fun ThreadHost() {
         if (quoteId != null) FeedNetwork.queueQuotedPosts(context, listOf(quoteId))
         val mentioned = all.flatMap { NostrEntityLinks.extractMentionedPubkeys(it.text) }.distinct()
         if (mentioned.isNotEmpty()) FeedNetwork.queueProfiles(mentioned)
+        val warmed = withContext(Dispatchers.IO) {
+            PostMediaCache.warmUp(db, all.map { it.id })
+        }
+        if (warmed) imetaVersion++
     }
     val waitingLabel = stringResource(R.string.l1_status_waiting)
     val nearbyLabel = stringResource(R.string.l1_status_nearby)
     val photoWaitingLabel = stringResource(R.string.l1_status_photo)
+    val videoWaitingLabel = stringResource(R.string.l1_status_video)
 
     val postActions = rememberPostActions(
         lookup = { id -> all.firstOrNull { it.id == id } },
@@ -268,7 +354,10 @@ fun ThreadHost() {
         quotedImeta = rootQuoteId?.let { PostMediaCache.imeta(db, it) }.orEmpty()
     )
     val queuedReplyUi = if (me == null) emptyList() else queuedPhotos
-        .filter { it.replyToId.equals(root.id, ignoreCase = true) }
+        .filter { q ->
+            q.replyToId.equals(root.id, ignoreCase = true) &&
+                (q.authorPubkey.isNullOrBlank() || q.authorPubkey.equals(me, ignoreCase = true))
+        }
         .map { q ->
             ReplyUi(
                 id = "photo-reply-${q.id}",
@@ -278,36 +367,88 @@ fun ThreadHost() {
                 time = "",
                 text = q.text,
                 avatarUrl = PostMapping.httpsUrlOrNull(ownMeta?.picture),
-                status = photoWaitingLabel
+                pictures = if (q.hasVideo) {
+                    emptyList()
+                } else {
+                    q.files.map { e -> localFileUri(PhotoPostQueue.file(context, q, e)) }
+                },
+                video = q.video?.let { v ->
+                    VideoUi(
+                        thumbnailUrl = PhotoPostQueue.videoPosterFile(context, q)?.let(::localFileUri),
+                        duration = PostMapping.duration(v.durationSeconds),
+                        videoUrl = null
+                    )
+                },
+                status = if (q.hasVideo) videoWaitingLabel else photoWaitingLabel,
+                canDelete = true
             )
         }
-    val replyUi = mergedReplies.map { item ->
-        val r = item.post
-        toReplyUi(
-            r = r,
-            profile = profiles[r.pubkey.lowercase()] ?: profiles[r.pubkey],
-            profiles = profiles,
-            now = now,
-            me = me,
-            pending = pendingById[r.id],
-            waitingLabel = waitingLabel,
-            nearbyLabel = nearbyLabel,
-            photoWaitingLabel = photoWaitingLabel,
-            isNearby = item.isNearby
-        )
+    val replyUi = remember(mergedReplies, profiles, now, me, pendingById, autoLoad, loadedPictures, imetaVersion) {
+        mergedReplies.map { item ->
+            val r = item.post
+            toReplyUi(
+                r = r,
+                profile = profiles[r.pubkey.lowercase()] ?: profiles[r.pubkey],
+                profiles = profiles,
+                now = now,
+                me = me,
+                imeta = PostMediaCache.imetaIfCached(r.id).orEmpty(),
+                picturesHiddenByUser = !autoLoad && r.id !in loadedPictures,
+                pending = pendingById[r.id],
+                waitingLabel = waitingLabel,
+                nearbyLabel = nearbyLabel,
+                photoWaitingLabel = photoWaitingLabel,
+                isNearby = item.isNearby
+            )
+        }
     } + queuedReplyUi
     val timestamp = remember(root.id) {
         DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(root.createdAt * 1000L))
     }
 
+    val radioState by NearbyRadio.state.collectAsState()
+    val effectiveSendingLabel = if (sendingReply && replyVideo != null && sendingLabel == preparingBase) {
+        MediaPickerLogic.formatPercentLabel(preparingBase, replyPrePrepProgress)
+    } else {
+        sendingLabel
+    }
+
     Box(insetModifier) {
         ThreadScreen(
-            state = ThreadUiState(post = mainUi, timestamp = timestamp, replies = replyUi, replyText = replyText),
+            state = ThreadUiState(
+                post = mainUi,
+                timestamp = timestamp,
+                replies = replyUi,
+                replyText = replyText,
+                replyPhotos = replyPhotos.map { it.toString() },
+                replyHasVideo = replyVideo != null,
+                replyVideoThumb = replyVideo?.thumbnailUri,
+                replyVideoDuration = replyVideo?.formattedDuration,
+                sendingReply = sendingReply,
+                sendingLabel = effectiveSendingLabel,
+                sendingProgress = replyPrePrepProgress?.let { it / 100f },
+                canCancelReply = sendJob?.isActive == true && replyVideo != null,
+                offlineRadioState = if (online) NearbyRadioState.READY else radioState
+            ),
             on = ThreadActions(
-                onBack = { ShellNavigator.handleBack { false } },
+                onBack = {
+                    sendJob?.cancel()
+                    replyVideoPrePrep?.discard()
+                    replyVideoPrePrep = null
+                    ShellNavigator.handleBack { false }
+                },
+                onFixRadio = { NearbyRadio.onFix?.invoke() },
                 onOpenAuthor = { openAuthor(root.pubkey, me) },
+                onOpenReplyAuthor = { pubkey -> openAuthor(pubkey, me) },
                 onOpenQuoted = { quotedId -> ShellNavigator.openThread(quotedId) },
-                onPostAction = postActions.dispatch,
+                onPostAction = { id, action ->
+                    if (action == app.kyrn.ui.screens.post.PostAction.Delete && id.startsWith("photo-reply-")) {
+                        val rawQueueId = id.removePrefix("photo-reply-")
+                        scope.launch { PhotoPostQueue.remove(context, rawQueueId) }
+                    } else {
+                        postActions.dispatch(id, action)
+                    }
+                },
                 onReplyTextChange = {
                     val (safe, warn) = FeedKeys.guardPublicInput(it, me)
                     if (warn != null) {
@@ -317,48 +458,168 @@ fun ThreadHost() {
                         replyText = safe
                     }
                 },
+                onAddReplyMedia = {
+                    if (!online) ShellToast.show(mediaOfflineToast)
+                    replyMediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                },
+                onRemoveReplyPhoto = { uriStr ->
+                    replyPhotos = replyPhotos.filterNot { it.toString() == uriStr }
+                },
+                onRemoveReplyVideo = {
+                    pickSeq++
+                    replyVideoPrePrep?.discard()
+                    replyVideoPrePrep = null
+                    replyVideo = null
+                },
+                onCancelSendReply = {
+                    sendJob?.cancel()
+                },
                 onSendReply = {
                     val textToSend = replyText
-                    if (textToSend.isNotBlank() && !sendingReply) {
+                    val photosToSend = replyPhotos
+                    val videoToSend = replyVideo
+                    val currentPrePrep = replyVideoPrePrep
+                    val hasMedia = photosToSend.isNotEmpty() || videoToSend != null
+                    if ((textToSend.isNotBlank() || hasMedia) && !sendingReply) {
                         sendingReply = true
-                        replyText = ""
+                        sendingLabel = if (videoToSend != null) preparingBase else null
                         val appContext = context.applicationContext
                         val expectedPub = me?.trim()?.lowercase()
                         val actionGen = FeedActions.currentGeneration()
-                        scope.launch {
-                            val signedEvent = try {
-                                FeedActions.run {
-                                    if (!FeedActions.isStillCurrent(actionGen, expectedPub)) null
-                                    else FeedNetwork.publishNoteReturningEvent(
-                                        appContext, textToSend, root,
-                                        expectedGeneration = actionGen,
-                                        expectedPub = expectedPub
-                                    )
+                        val replyRef = PhotoPostLogic.ReplyRef(root.id, root.pubkey, root.rootId ?: root.id)
+                        if (!hasMedia) {
+                            replyText = ""
+                            scope.launch {
+                                val signedEvent = try {
+                                    FeedActions.run {
+                                        if (!FeedActions.isStillCurrent(actionGen, expectedPub)) null
+                                        else FeedNetwork.publishNoteReturningEvent(
+                                            appContext, textToSend, root,
+                                            expectedGeneration = actionGen,
+                                            expectedPub = expectedPub
+                                        )
+                                    }
+                                } catch (_: Exception) {
+                                    null
+                                } finally {
+                                    sendingReply = false
+                                    sendingLabel = null
                                 }
-                            } catch (_: Exception) {
-                                null
-                            } finally {
+                                if (signedEvent == null) {
+                                    if (replyText.isEmpty()) replyText = textToSend
+                                    return@launch
+                                }
+                                if (!online) {
+                                    val toast = if (radioState.isReady) {
+                                        appContext.getString(R.string.p5_toast_posted_offline)
+                                    } else {
+                                        appContext.getString(R.string.p5_toast_posted_saved_no_radio)
+                                    }
+                                    ShellToast.show(toast)
+                                }
+                                if (ComposeLogic.shouldAlsoBroadcastNearby(
+                                        online = online,
+                                        nearbyOn = NearbyFeedService.tryGetShared() != null &&
+                                            !app.kyrn.service.SyncForegroundService.userStoppedNearby,
+                                        hasPhotos = false,
+                                        text = textToSend,
+                                        ownPublicKeyHex = me
+                                    )
+                                ) {
+                                    FeedActions.background {
+                                        if (!FeedActions.isStillCurrent(actionGen, expectedPub)) return@background
+                                        val sentSigned = runCatching {
+                                            NearbyFeedService.tryGetShared()?.broadcastEvent(signedEvent) == true
+                                        }.getOrDefault(false)
+                                        if (sentSigned && FeedActions.isStillCurrent(actionGen, expectedPub)) {
+                                            runCatching { FeedNetwork.ingestNearbyPost(appContext, signedEvent) }
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (videoToSend != null) {
+                            lateinit var jobRef: Job
+                            jobRef = scope.launch {
+                                try {
+                                    val session = currentPrePrep ?: VideoPrePrepSession(
+                                        uri = videoToSend.uri,
+                                        previewThumbnailUri = videoToSend.thumbnailUri,
+                                        context = appContext,
+                                        scope = scope
+                                    ).also { replyVideoPrePrep = it }
+                                    val prepRes = session.awaitPrepared()
+                                    if (!FeedActions.isStillCurrent(actionGen, expectedPub)) return@launch
+                                    when (prepRes) {
+                                        is VideoPrepResult.Failed -> {
+                                            replyVideoPrePrep = null
+                                            ShellToast.show(prepRes.reason)
+                                        }
+                                        is VideoPrepResult.Ok -> {
+                                            val enqueued = PhotoPostQueue.enqueueVideo(
+                                                context = appContext,
+                                                text = textToSend,
+                                                reply = replyRef,
+                                                media = prepRes.media,
+                                                expectedAuthorPubkey = expectedPub
+                                            )
+                                            if (enqueued != null) {
+                                                session.markHandedOffToQueue()
+                                                replyText = ""
+                                                replyVideo = null
+                                                replyVideoPrePrep = null
+                                                if (!online) ShellToast.show(mediaOfflineToast)
+                                            } else {
+                                                ShellToast.show(videoQueueFull)
+                                            }
+                                        }
+                                    }
+                                } finally {
+                                    if (sendJob === jobRef) {
+                                        sendingReply = false
+                                        sendingLabel = null
+                                        sendJob = null
+                                    }
+                                }
+                            }
+                            sendJob = jobRef
+                        } else {
+                            scope.launch {
+                                val images = withContext(Dispatchers.IO) {
+                                    photosToSend.mapNotNull { uri ->
+                                        try {
+                                            val bytes = appContext.contentResolver.openInputStream(uri)?.use { input ->
+                                                val out = java.io.ByteArrayOutputStream()
+                                                val buf = ByteArray(16 * 1024)
+                                                var total = 0L
+                                                while (true) {
+                                                    val n = input.read(buf)
+                                                    if (n < 0) break
+                                                    total += n
+                                                    if (total > ComposeLogic.MAX_PHOTO_INPUT_BYTES) return@use null
+                                                    out.write(buf, 0, n)
+                                                }
+                                                out.toByteArray()
+                                            }
+                                            bytes?.let { ExifStripper.prepare(it) }
+                                        } catch (_: Exception) {
+                                            null
+                                        }
+                                    }
+                                }
                                 sendingReply = false
-                            }
-                            if (signedEvent == null) {
-                                if (replyText.isEmpty()) replyText = textToSend
-                                return@launch
-                            }
-                            if (ComposeLogic.shouldAlsoBroadcastNearby(
-                                    online = online,
-                                    nearbyOn = NearbyFeedService.tryGetShared() != null,
-                                    hasPhotos = false,
-                                    text = textToSend,
-                                    ownPublicKeyHex = me
-                                )
-                            ) {
-                                FeedActions.background {
-                                    if (!FeedActions.isStillCurrent(actionGen, expectedPub)) return@background
-                                    val sentSigned = runCatching {
-                                        NearbyFeedService.tryGetShared()?.broadcastEvent(signedEvent) == true
-                                    }.getOrDefault(false)
-                                    if (sentSigned && FeedActions.isStillCurrent(actionGen, expectedPub)) {
-                                        runCatching { FeedNetwork.ingestNearbyPost(appContext, signedEvent) }
+                                sendingLabel = null
+                                if (images.isNotEmpty() && FeedActions.isStillCurrent(actionGen, expectedPub)) {
+                                    val enqueued = PhotoPostQueue.enqueue(
+                                        context = appContext,
+                                        text = textToSend,
+                                        reply = replyRef,
+                                        images = images,
+                                        expectedAuthorPubkey = expectedPub
+                                    )
+                                    if (enqueued != null) {
+                                        replyText = ""
+                                        replyPhotos = emptyList()
+                                        if (!online) ShellToast.show(mediaOfflineToast)
                                     }
                                 }
                             }
@@ -376,6 +637,8 @@ private fun toReplyUi(
     profiles: Map<String, ProfileData>,
     now: Long,
     me: String?,
+    imeta: List<List<String>>,
+    picturesHiddenByUser: Boolean,
     pending: FeedDatabase.PendingPublish?,
     waitingLabel: String,
     nearbyLabel: String,
@@ -389,14 +652,18 @@ private fun toReplyUi(
         PostStatusKind.WAITING_FOR_PHOTO -> photoWaitingLabel
         PostStatusKind.NONE -> null
     }
+    val media = NoteMediaExtractor.extract(r.text, imeta)
     return ReplyUi(
         id = r.id,
         pubkey = r.pubkey,
         name = profile?.shownName ?: FeedKeys.shortNpub(r.pubkey),
         handle = PostMapping.handleFor(profile, r.pubkey, suppressDuplicateNpub = true),
         time = FeedFormat.age(now, r.createdAt.toLong()),
-        text = NostrEntityLinks.formatText(r.text, profiles),
+        text = NostrEntityLinks.formatText(media.text, profiles),
         avatarUrl = PostMapping.httpsUrlOrNull(profile?.picture),
+        pictures = media.pictures.map { it.url },
+        picturesHidden = picturesHiddenByUser && media.pictures.isNotEmpty(),
+        video = media.video?.let { VideoUi(it.posterUrl, PostMapping.duration(it.durationSeconds), it.url) },
         status = status,
         isNearby = isNearby,
         canDelete = own

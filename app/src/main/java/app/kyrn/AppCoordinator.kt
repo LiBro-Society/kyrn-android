@@ -44,6 +44,7 @@ import app.kyrn.shell.ChatPaymentStore
 import app.kyrn.shell.CircleSignals
 import app.kyrn.shell.DmGating
 import app.kyrn.shell.InboxPrefs
+import app.kyrn.shell.NearbyBatteryHintPrefs
 import app.kyrn.util.KyrnConstants
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -69,11 +70,6 @@ data class LegacyPrivateMediaConsentRequest(
     val warning: String = ""
 )
 
-/**
- * Clean-room ViewModel bridging `shell/` hosts and Layer A / Layer B services (pure MPL-2.0).
- * Replaces upstream `ChatViewModel` with zero IRC commands, legacy `#channels`, Cashu decoder,
- * debug settings, or `MeshGraphService`.
- */
 class AppCoordinator(application: Application) : AndroidViewModel(application) {
     private val appContext = application.applicationContext
     private val chatListPreferences by lazy { ChatListPreferences.getInstance(appContext) }
@@ -309,8 +305,12 @@ class AppCoordinator(application: Application) : AndroidViewModel(application) {
         if (messageID.isBlank()) return
         val convKey = _privateChats.value.entries
             .firstOrNull { (_, list) -> list.any { it.id == messageID } }
-            ?.key ?: return
-        ChatStateHub.removePrivateMessage(convKey, messageID)
+            ?.key
+        if (convKey != null) {
+            ChatStateHub.removePrivateMessage(convKey, messageID)
+        } else {
+            ChatStateHub.removePrivateMessage(messageID)
+        }
         seenLedger.remove(setOf(messageID))
     }
 
@@ -328,6 +328,12 @@ class AppCoordinator(application: Application) : AndroidViewModel(application) {
         ) ?: return null
         chatListPreferences.removeConversation(canonicalID)
         seenLedger.remove(deletion.messageIDs)
+        val resolvedPeerPubkey = AccountAliasRegistry.get(canonicalID)
+            ?: AccountAliasRegistry.get(peerOrConversationID)
+            ?: canonicalID.takeIf { it.length == 64 && it.all { ch -> ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F' } }
+        resolvedPeerPubkey?.let { pub ->
+            runCatching { ChatPaymentStore.removePeer(appContext, pub) }
+        }
         KyrnNotifier.acknowledgeConversation(appContext, canonicalID)
         if (ChatStateHub.selectedPrivateChatPeer.value
                 ?.let(ContactStore::canonicalConversationId)
@@ -420,12 +426,16 @@ class AppCoordinator(application: Application) : AndroidViewModel(application) {
                 val chatPaymentsCleared = runCatching { ChatPaymentStore.clear(appContext) }.getOrDefault(false)
                 val blockedPeersCleared = runCatching { BlockedPeerStore.clearAll(appContext) }.getOrDefault(false)
                 val inboxCleared = runCatching { InboxPrefs.wipe(appContext) }.getOrDefault(false)
+                val swapTradesCleared = runCatching { app.kyrn.swap.SwapTradeStore.wipe(appContext) }.getOrDefault(false)
+                val starterPacksCleared = runCatching { app.kyrn.feed.StarterPacks.clearCache(appContext) }.getOrDefault(false)
+                val webViewWiped = runCatching { app.kyrn.feed.media.YouTubePlayerCleanup.wipeAll(appContext) }.getOrDefault(false)
                 val peerAvailCleared = runCatching {
                     appContext.getSharedPreferences("peer_availability_notifications", Context.MODE_PRIVATE)
                         .edit().clear().commit()
                 }.getOrDefault(false)
 
                 runCatching { AlertsSeen.clear(appContext) }
+                runCatching { NearbyBatteryHintPrefs.clear(appContext) }
                 runCatching { CrashReporter.dismiss(appContext) }
                 runCatching { SimpleSpamGuard.shared.reset() }
                 runCatching { NostrIdentityBridge.clearAllAssociations(appContext) }
@@ -451,6 +461,9 @@ class AppCoordinator(application: Application) : AndroidViewModel(application) {
                     chatPaymentsCleared &&
                     blockedPeersCleared &&
                     inboxCleared &&
+                    swapTradesCleared &&
+                    starterPacksCleared &&
+                    webViewWiped &&
                     peerAvailCleared
 
                 if (wipeComplete) {

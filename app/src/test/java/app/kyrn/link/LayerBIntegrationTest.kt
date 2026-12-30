@@ -28,6 +28,7 @@ import app.kyrn.link.sync.EnvelopeQueue
 import app.kyrn.link.sync.EnvelopeValidationResult
 import app.kyrn.link.sync.LinkEnvelope
 import app.kyrn.link.sync.LinkEnvelopeValidator
+import app.kyrn.link.sync.StoredEnvelope
 import app.kyrn.link.sync.SyncSessionCallbacks
 import app.kyrn.link.sync.SyncSessionEngine
 import app.kyrn.nostr.Nip17Cipher
@@ -288,6 +289,20 @@ class LayerBIntegrationTest {
             onAcceptedEvent = { ev -> bobNearbyReceived.add(ev); true },
             clock = { nowMs }
         )
+
+        for (i in 1..70) {
+            val wrapBody = """{"dummy_dm":$i}""".toByteArray(Charsets.UTF_8)
+            val wrapEnv = StoredEnvelope(
+                envType = LinkEnvelope.ENV_GIFT_WRAP_1059,
+                envId = LinkEnvelope.computeEnvelopeId(LinkEnvelope.ENV_GIFT_WRAP_1059, wrapBody),
+                priority = EnvelopePriority.TIER_1,
+                createdAtSec = nowSec - 100 + i,
+                expiresAtSec = nowSec + LinkEnvelope.TTL_GIFT_WRAP_SEC,
+                body = wrapBody
+            )
+            assertTrue(aliceQ.enqueueLocal(wrapEnv, nowSec))
+            assertTrue(bobQ.enqueueLocal(wrapEnv, nowSec))
+        }
 
         assertTrue(aliceBoard.post("water at north camp"))
         val publicNote = NostrEvent.createTextNote("sunny plaza update", alicePub, alicePriv, createdAt = nowSec.toInt())

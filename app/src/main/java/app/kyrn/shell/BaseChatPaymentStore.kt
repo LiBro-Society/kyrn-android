@@ -43,7 +43,8 @@ data class BaseChatPaymentEntry(
     @SerializedName("messageId") val messageId: String? = null,
     @SerializedName("evmFrom") val evmFrom: String? = null,
     @SerializedName("evmSig") val evmSig: String? = null,
-    @SerializedName("fromStranger") val fromStranger: Boolean = false
+    @SerializedName("fromStranger") val fromStranger: Boolean = false,
+    @SerializedName("hiddenInChat") val hiddenInChat: Boolean = false
 ) {
     @Suppress("USELESS_CAST", "SENSELESS_COMPARISON")
     fun isWellFormed(): Boolean =
@@ -198,8 +199,12 @@ object BaseChatPaymentStore {
             context,
             allowed = { isWriteAllowedLocked(normOwner, expectedGeneration) }
         ) { list ->
-            list.map {
-                if (it.outgoing && it.txHash == normTx && it.safeOwner() == normOwner) it.copy(noticeSent = true) else it
+            list.mapNotNull {
+                if (it.outgoing && it.txHash == normTx && it.safeOwner() == normOwner) {
+                    if (it.hiddenInChat) null else it.copy(noticeSent = true)
+                } else {
+                    it
+                }
             }
         }
     }
@@ -256,15 +261,70 @@ object BaseChatPaymentStore {
         val normOwner = ownerPubkey.trim().lowercase()
         val normPeer = peerPubkey.trim().lowercase()
         if (normOwner.isEmpty() || normPeer.isEmpty()) return false
-        return _entries.value.any { it.outgoing && it.matchesOwner(normOwner) && it.peerPubkey == normPeer }
+        return _entries.value.any {
+            it.outgoing && !it.hiddenInChat && it.matchesOwner(normOwner) && it.peerPubkey == normPeer
+        }
     }
 
+    fun dropHiddenTerminalOutgoing(
+        context: Context,
+        txHashes: Collection<String>,
+        ownerPubkey: String,
+        expectedGeneration: Long? = null
+    ) {
+        val normOwner = ownerPubkey.trim().lowercase()
+        val normHashes = txHashes.mapNotNull { BaseChatPayLogic.normTxHash(it) }.toSet()
+        if (normOwner.isEmpty() || normHashes.isEmpty()) return
+        update(
+            context,
+            allowed = { isWriteAllowedLocked(normOwner, expectedGeneration) }
+        ) { list ->
+            list.filterNot {
+                it.outgoing && !it.noticeSent && it.hiddenInChat && it.safeOwner() == normOwner && it.txHash in normHashes
+            }
+        }
+    }
+
+    fun incomingTombstoneId(peerPubkey: String, txHash: String): String =
+        "base_pay:${peerPubkey.trim().lowercase()}:${txHash.trim().lowercase()}"
+
     fun removePeer(context: Context, peerPubkey: String, ownerPubkey: String) {
+        load(context)
         val normPeer = peerPubkey.trim().lowercase()
         val normOwner = ownerPubkey.trim().lowercase()
         if (normPeer.isEmpty() || normOwner.isEmpty()) return
+        val tombstones = LinkedHashSet<String>()
         update(context) { list ->
-            list.filterNot { !it.outgoing && it.safeOwner() == normOwner && it.peerPubkey == normPeer }
+            list.forEach { entry ->
+                if (!entry.outgoing && entry.safeOwner() == normOwner && entry.peerPubkey == normPeer) {
+                    tombstones.add(incomingTombstoneId(entry.peerPubkey, entry.txHash))
+                }
+            }
+            removePeerFromChatInList(list, normOwner, normPeer)
+        }
+        if (tombstones.isNotEmpty()) {
+            runCatching {
+                app.kyrn.services.ChatStore.getInstance(context).recordDeletedTombstones(tombstones, owner = normOwner)
+            }
+        }
+    }
+
+    internal fun removePeerFromChatInList(
+        list: List<BaseChatPaymentEntry>,
+        ownerPubkey: String,
+        peerPubkey: String
+    ): List<BaseChatPaymentEntry> {
+        val normPeer = peerPubkey.trim().lowercase()
+        val normOwner = ownerPubkey.trim().lowercase()
+        if (normPeer.isEmpty() || normOwner.isEmpty()) return list
+        return list.mapNotNull { entry ->
+            if (entry.safeOwner() != normOwner || entry.peerPubkey != normPeer) {
+                entry
+            } else if (!entry.outgoing || entry.noticeSent) {
+                null
+            } else {
+                entry.copy(hiddenInChat = true)
+            }
         }
     }
 
@@ -447,9 +507,10 @@ object BaseChatPaymentStore {
                 compareBy<IndexedValue<BaseChatPaymentEntry>>(
                     {
                         when {
-                            it.value.outgoing && !it.value.noticeSent -> 5
+                            it.value.outgoing && !it.value.noticeSent && !it.value.hiddenInChat -> 5
                             !it.value.outgoing && it.value.refuted -> 0
                             !it.value.outgoing && !it.value.verified && it.value.fromStranger -> 1
+                            it.value.outgoing && !it.value.noticeSent && it.value.hiddenInChat -> 2
                             !it.value.outgoing && !it.value.verified && it.index !in protectedIndices -> 2
                             !it.value.outgoing && !it.value.verified -> 4
                             else -> 3
@@ -525,16 +586,23 @@ object BaseChatPaymentController {
         val normOwner = ownerPubkey.trim().lowercase()
         if (normOwner.isEmpty()) return
         BaseChatPaymentStore.load(appCtx)
+        val hiddenNever = ArrayList<String>()
         val due = BaseChatPaymentStore.entries.value
             .filter { it.outgoing && !it.noticeSent && it.matchesOwner(normOwner) }
             .mapNotNull { entry ->
                 val amount = entry.amountOrNull() ?: return@mapNotNull null
                 when (val d = BaseChatPayLogic.noticeDecision(entry.txHash, entry.address, amount, payments)) {
                     is BaseChatNoticeDecision.Send -> entry to d.record
-                    BaseChatNoticeDecision.Wait,
-                    BaseChatNoticeDecision.Never -> null
+                    BaseChatNoticeDecision.Wait -> null
+                    BaseChatNoticeDecision.Never -> {
+                        if (entry.hiddenInChat) hiddenNever.add(entry.txHash)
+                        null
+                    }
                 }
             }
+        if (hiddenNever.isNotEmpty()) {
+            BaseChatPaymentStore.dropHiddenTerminalOutgoing(appCtx, hiddenNever, normOwner)
+        }
         if (due.isEmpty()) return
         scope.launch {
             for ((entry, live) in due) {

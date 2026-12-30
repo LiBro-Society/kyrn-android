@@ -49,6 +49,9 @@ import app.kyrn.ui.screens.home.HomeUiState
 import app.kyrn.ui.screens.home.NetworkNote
 import app.kyrn.ui.screens.post.PostAction
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import app.kyrn.circles.CircleService
@@ -117,9 +120,19 @@ fun HomeHost(
     val autoLoadPictures by PictureSettings.autoLoad.collectAsState()
     val ownJson by FeedAccount.ownProfileJson.collectAsState()
     val online = rememberIsOnline()
-    val nearbyGateway = rememberNearbyGateway(active = !online)
+    val radioState by NearbyRadio.state.collectAsState()
+    val nearbyGateway = rememberNearbyGateway(active = !online && radioState.isReady)
 
-    val board = remember(meshReady) { BoardService.tryGetShared() } ?: BoardService.tryGetShared()
+    val linkController by app.kyrn.service.LinkServiceHolder.controllerFlow.collectAsState()
+    val hasVerifiedNearbyPeers by remember(linkController, online, radioState) {
+        val ctrl = linkController
+        if (online || !radioState.isReady || ctrl == null) {
+            flowOf(false)
+        } else {
+            ctrl.verifiedPeers.map { it.isNotEmpty() }.distinctUntilChanged()
+        }
+    }.collectAsState(initial = false)
+    val board = remember(meshReady, linkController) { BoardService.tryGetShared() } ?: BoardService.tryGetShared()
     val boardItems = board?.items?.collectAsState()?.value.orEmpty()
     val nearbyProfileKeys = remember(boardItems, nearbyNostrPosts) {
         (boardItems.mapNotNull { item ->
@@ -385,7 +398,12 @@ fun HomeHost(
 
     val queued by PhotoPostQueue.pending.collectAsState()
     val queuedUi = remember(activeTab, queued, me, ownMeta, ownName, ownPicture) {
-        if (activeTab != FeedTab.Following || me == null) emptyList() else queued.filter { it.replyToId == null }.map { q ->
+        if (activeTab != FeedTab.Following || me == null) emptyList() else queued
+            .filter { q ->
+                q.replyToId == null &&
+                    (q.authorPubkey.isNullOrBlank() || q.authorPubkey.equals(me, ignoreCase = true))
+            }
+            .map { q ->
             PostUi(
                 id = "photo-" + q.id,
                 pubkey = me,
@@ -394,11 +412,21 @@ fun HomeHost(
                 time = "",
                 text = q.text,
                 avatarUrl = ownPicture,
-                pictures = q.files.map { e ->
-                    localFileUri(PhotoPostQueue.file(context, q, e))
+                pictures = if (q.hasVideo) {
+                    emptyList()
+                } else {
+                    q.files.map { e -> localFileUri(PhotoPostQueue.file(context, q, e)) }
                 },
-                status = PostStatus.WaitingToUploadPhoto,
-                tipState = TipState.Own
+                video = q.video?.let { v ->
+                    app.kyrn.ui.screens.post.VideoUi(
+                        thumbnailUrl = PhotoPostQueue.videoPosterFile(context, q)?.let(::localFileUri),
+                        duration = PostMapping.duration(v.durationSeconds),
+                        videoUrl = null
+                    )
+                },
+                status = if (q.hasVideo) PostStatus.WaitingToUploadVideo else PostStatus.WaitingToUploadPhoto,
+                tipState = TipState.Own,
+                canDelete = true
             )
         }
     }
@@ -449,9 +477,19 @@ fun HomeHost(
                 avatarName = ownName,
                 avatarUrl = ownPicture,
                 tab = activeTab,
-                network = when (ShellHints.pill(online, nearbyGateway)) {
+                network = when (
+                    ShellHints.pill(
+                        online = online,
+                        nearbyGateway = nearbyGateway,
+                        nearbyPeers = hasVerifiedNearbyPeers,
+                        radioState = radioState
+                    )
+                ) {
                     OfflinePill.HIDDEN -> NetworkNote.Online
                     OfflinePill.VIA_NEARBY -> NetworkNote.OfflineNearby
+                    OfflinePill.NEARBY_PEERS -> NetworkNote.OfflinePeers
+                    OfflinePill.BLUETOOTH_OFF -> NetworkNote.BluetoothOff
+                    OfflinePill.NEARBY_OFF -> NetworkNote.NearbyOff
                     OfflinePill.OFFLINE -> NetworkNote.Offline
                 },
                 content = content,
@@ -480,7 +518,10 @@ fun HomeHost(
                 },
                 onPostAction = { id, action ->
                     val nearby = nearbyById[id]
-                    if (nearby != null) {
+                    if (action == PostAction.Delete && id.startsWith("photo-")) {
+                        val rawQueueId = id.removePrefix("photo-")
+                        scope.launch { PhotoPostQueue.remove(context, rawQueueId) }
+                    } else if (nearby != null) {
                         when (action) {
                             PostAction.OpenAuthor -> {
                                 val key = HomeFeedMerge.resolvedAccountKey(nearby, me)

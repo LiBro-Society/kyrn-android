@@ -12,12 +12,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -42,10 +46,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.kyrn.R
 import app.kyrn.shell.AppTheme
+import app.kyrn.shell.NearbyRadioState
 import app.kyrn.shell.ShellThemeFor
+import app.kyrn.ui.kit.AppIcon
 import app.kyrn.ui.kit.BackButton
 import app.kyrn.ui.kit.IconButton48
 import app.kyrn.ui.kit.icons.AppIcons
+import app.kyrn.ui.screens.common.ComposerVideoPreview
+import app.kyrn.ui.screens.common.MediaStatusBar
+import app.kyrn.ui.screens.common.OfflineRadioStrip
+import app.kyrn.ui.screens.common.RemoteImage
 import app.kyrn.ui.screens.post.AuthorAvatar
 import app.kyrn.ui.screens.post.LinkifiedPostText
 import app.kyrn.ui.screens.post.PostAction
@@ -56,6 +66,7 @@ import app.kyrn.ui.screens.post.PostVideo
 import app.kyrn.ui.screens.post.QuotedPostCard
 import app.kyrn.ui.screens.post.TipNote
 import app.kyrn.ui.screens.post.TipState
+import app.kyrn.ui.screens.post.VideoUi
 import app.kyrn.ui.screens.post.postActions
 
 data class ReplyUi(
@@ -66,6 +77,9 @@ data class ReplyUi(
     val time: String,
     val text: String,
     val avatarUrl: String? = null,
+    val pictures: List<String> = emptyList(),
+    val picturesHidden: Boolean = false,
+    val video: VideoUi? = null,
     val status: String? = null,
     val isNearby: Boolean = false,
     val canDelete: Boolean = false
@@ -75,16 +89,31 @@ data class ThreadUiState(
     val post: PostUi,
     val timestamp: String,
     val replies: List<ReplyUi> = emptyList(),
-    val replyText: String = ""
+    val replyText: String = "",
+    val replyPhotos: List<String> = emptyList(),
+    val replyHasVideo: Boolean = false,
+    val replyVideoThumb: String? = null,
+    val replyVideoDuration: String? = null,
+    val sendingReply: Boolean = false,
+    val sendingLabel: String? = null,
+    val sendingProgress: Float? = null,
+    val canCancelReply: Boolean = false,
+    val offlineRadioState: NearbyRadioState = NearbyRadioState.READY
 )
 
 data class ThreadActions(
     val onBack: () -> Unit = {},
     val onOpenAuthor: () -> Unit = {},
+    val onOpenReplyAuthor: (pubkey: String) -> Unit = {},
     val onOpenQuoted: (postId: String) -> Unit = {},
     val onPostAction: (postId: String, action: PostAction) -> Unit = { _, _ -> },
     val onReplyTextChange: (String) -> Unit = {},
-    val onSendReply: () -> Unit = {}
+    val onAddReplyMedia: () -> Unit = {},
+    val onRemoveReplyPhoto: (String) -> Unit = {},
+    val onRemoveReplyVideo: () -> Unit = {},
+    val onCancelSendReply: () -> Unit = {},
+    val onSendReply: () -> Unit = {},
+    val onFixRadio: () -> Unit = {}
 )
 
 @Composable
@@ -112,6 +141,9 @@ fun ThreadScreen(state: ThreadUiState, on: ThreadActions, modifier: Modifier = M
             items(state.replies, key = { it.id }, contentType = { "reply" }) { reply ->
                 ReplyRow(
                     reply = reply,
+                    onOpenAuthor = { on.onOpenReplyAuthor(reply.pubkey) },
+                    onLoadPicture = { on.onPostAction(reply.id, PostAction.LoadPicture) },
+                    onPlayVideo = { on.onPostAction(reply.id, PostAction.PlayVideo) },
                     onDelete = { on.onPostAction(reply.id, PostAction.Delete) }
                 )
                 HorizontalDivider(thickness = 1.dp, color = c.line)
@@ -119,7 +151,30 @@ fun ThreadScreen(state: ThreadUiState, on: ThreadActions, modifier: Modifier = M
             item(key = "thread-spacer", contentType = "spacer") { Spacer(Modifier.height(24.dp)) }
         }
         HorizontalDivider(thickness = 1.dp, color = c.line)
-        ReplyBar(text = state.replyText, onChange = on.onReplyTextChange, onSend = on.onSendReply)
+        if (state.offlineRadioState.isUnavailableForOffline) {
+            OfflineRadioStrip(
+                radioState = state.offlineRadioState,
+                onFix = on.onFixRadio,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+            )
+        }
+        ReplyBar(
+            text = state.replyText,
+            photos = state.replyPhotos,
+            hasVideo = state.replyHasVideo,
+            videoThumb = state.replyVideoThumb,
+            videoDuration = state.replyVideoDuration,
+            sending = state.sendingReply,
+            sendingLabel = state.sendingLabel,
+            sendingProgress = state.sendingProgress,
+            canCancel = state.canCancelReply,
+            onChange = on.onReplyTextChange,
+            onAddMedia = on.onAddReplyMedia,
+            onRemovePhoto = on.onRemoveReplyPhoto,
+            onRemoveVideo = on.onRemoveReplyVideo,
+            onCancelSend = on.onCancelSendReply,
+            onSend = on.onSendReply
+        )
     }
 }
 
@@ -180,7 +235,8 @@ private fun MainPost(state: ThreadUiState, on: ThreadActions) {
             PostVideo(
                 video = video,
                 onPlay = { on.onPostAction(post.id, PostAction.PlayVideo) },
-                modifier = Modifier.padding(top = 12.dp)
+                modifier = Modifier.padding(top = 12.dp),
+                allowSyntheticThirdPartyThumb = !post.isNearbyOnly
             )
         }
         post.quotedPost?.let { quoted ->
@@ -274,7 +330,13 @@ private fun StatsRow(post: PostUi) {
 }
 
 @Composable
-private fun ReplyRow(reply: ReplyUi, onDelete: () -> Unit = {}) {
+private fun ReplyRow(
+    reply: ReplyUi,
+    onOpenAuthor: () -> Unit = {},
+    onLoadPicture: () -> Unit = {},
+    onPlayVideo: () -> Unit = {},
+    onDelete: () -> Unit = {}
+) {
     val c = AppTheme.colors
     Row(
         Modifier
@@ -282,7 +344,9 @@ private fun ReplyRow(reply: ReplyUi, onDelete: () -> Unit = {}) {
             .padding(horizontal = 16.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        AuthorAvatar(pubkey = reply.pubkey, name = reply.name, pictureUrl = reply.avatarUrl, size = 38.dp)
+        Box(Modifier.clickable(role = Role.Button, onClick = onOpenAuthor)) {
+            AuthorAvatar(pubkey = reply.pubkey, name = reply.name, pictureUrl = reply.avatarUrl, size = 38.dp)
+        }
         Column(Modifier.weight(1f)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -290,7 +354,9 @@ private fun ReplyRow(reply: ReplyUi, onDelete: () -> Unit = {}) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable(role = Role.Button, onClick = onOpenAuthor),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -327,13 +393,32 @@ private fun ReplyRow(reply: ReplyUi, onDelete: () -> Unit = {}) {
                     )
                 }
             }
-            LinkifiedPostText(
-                text = reply.text,
-                style = AppTheme.type.body,
-                color = c.text,
-                onTextClick = null,
-                modifier = Modifier.padding(top = 2.dp)
-            )
+            if (reply.text.isNotBlank()) {
+                LinkifiedPostText(
+                    text = reply.text,
+                    style = AppTheme.type.body,
+                    color = c.text,
+                    onTextClick = null,
+                    modifier = Modifier.padding(top = 2.dp)
+                )
+            }
+            if (reply.pictures.isNotEmpty()) {
+                PostPictures(
+                    pictures = reply.pictures,
+                    hidden = reply.picturesHidden,
+                    onOpen = {},
+                    onLoad = onLoadPicture,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
+            reply.video?.let { video ->
+                PostVideo(
+                    video = video,
+                    onPlay = onPlayVideo,
+                    modifier = Modifier.padding(top = 8.dp),
+                    allowSyntheticThirdPartyThumb = !reply.isNearby
+                )
+            }
             reply.status?.let { status ->
                 Text(
                     text = status,
@@ -367,62 +452,159 @@ private fun NearbyReplyBadge() {
 }
 
 @Composable
-private fun ReplyBar(text: String, onChange: (String) -> Unit, onSend: () -> Unit) {
+private fun ReplyBar(
+    text: String,
+    photos: List<String>,
+    hasVideo: Boolean,
+    videoThumb: String?,
+    videoDuration: String?,
+    sending: Boolean,
+    sendingLabel: String?,
+    sendingProgress: Float?,
+    canCancel: Boolean,
+    onChange: (String) -> Unit,
+    onAddMedia: () -> Unit,
+    onRemovePhoto: (String) -> Unit,
+    onRemoveVideo: () -> Unit,
+    onCancelSend: () -> Unit,
+    onSend: () -> Unit
+) {
     val c = AppTheme.colors
-    val canSend = text.isNotBlank()
+    val canSend = !sending && (text.isNotBlank() || photos.isNotEmpty() || hasVideo)
     val placeholder = stringResource(R.string.l1_reply_placeholder)
-    Row(
+    Column(
         Modifier
             .fillMaxWidth()
             .background(c.bg)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        BasicTextField(
-            value = text,
-            onValueChange = onChange,
-            singleLine = false,
-            maxLines = 4,
-            textStyle = AppTheme.type.body.copy(color = c.text),
-            cursorBrush = SolidColor(c.accent),
-            modifier = Modifier
-                .weight(1f)
-                .heightIn(min = 44.dp, max = 112.dp)
-                .clip(RoundedCornerShape(22.dp))
-                .border(1.dp, c.line2, RoundedCornerShape(22.dp))
-                .background(c.surface)
-                .padding(horizontal = 16.dp, vertical = 10.dp)
-                .semantics { contentDescription = placeholder },
-            decorationBox = { inner ->
-                Box(contentAlignment = Alignment.CenterStart) {
-                    if (text.isEmpty()) {
-                        Text(text = placeholder, style = AppTheme.type.body, color = c.muted)
+        if (photos.isNotEmpty()) {
+            val removeDesc = stringResource(R.string.l1_remove_photo)
+            LazyRow(
+                Modifier.padding(horizontal = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(photos, key = { it }) { uri ->
+                    Box(Modifier.size(64.dp)) {
+                        RemoteImage(
+                            url = uri,
+                            description = null,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(10.dp))
+                                .border(1.dp, c.line, RoundedCornerShape(10.dp)),
+                            userApproved = true
+                        )
+                        Box(
+                            Modifier
+                                .align(Alignment.TopEnd)
+                                .offset(x = 12.dp, y = (-12).dp)
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .semantics { contentDescription = removeDesc }
+                                .clickable(enabled = !sending, role = Role.Button) { onRemovePhoto(uri) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0x99000000)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                AppIcon(AppIcons.Close, tint = Color.White, size = 12.dp)
+                            }
+                        }
                     }
-                    inner()
                 }
             }
-        )
-        Box(
-            Modifier
-                .height(48.dp)
-                .clip(RoundedCornerShape(20.dp))
-                .clickable(enabled = canSend, role = Role.Button, onClick = onSend),
-            contentAlignment = Alignment.Center
+        }
+        if (hasVideo) {
+            ComposerVideoPreview(
+                thumbnailUri = videoThumb,
+                duration = videoDuration,
+                onRemove = onRemoveVideo,
+                width = 112.dp,
+                height = 72.dp,
+                enabled = !sending,
+                modifier = Modifier.padding(horizontal = 8.dp)
+            )
+        }
+        if (sending && !sendingLabel.isNullOrBlank()) {
+            MediaStatusBar(
+                label = sendingLabel,
+                progress = sendingProgress,
+                canCancel = canCancel,
+                onCancel = onCancelSend
+            )
+        }
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            IconButton48(
+                icon = AppIcons.Image,
+                contentDescription = stringResource(R.string.l1_add_media),
+                onClick = onAddMedia,
+                tint = c.accent,
+                iconSize = 20.dp,
+                enabled = !sending
+            )
+            BasicTextField(
+                value = text,
+                onValueChange = onChange,
+                singleLine = false,
+                maxLines = 4,
+                textStyle = AppTheme.type.body.copy(color = c.text),
+                cursorBrush = SolidColor(c.accent),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 44.dp, max = 112.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .border(1.dp, c.line2, RoundedCornerShape(22.dp))
+                    .background(c.surface)
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .semantics { contentDescription = placeholder },
+                decorationBox = { inner ->
+                    Box(contentAlignment = Alignment.CenterStart) {
+                        if (text.isEmpty()) {
+                            Text(text = placeholder, style = AppTheme.type.body, color = c.muted)
+                        }
+                        inner()
+                    }
+                }
+            )
             Box(
                 Modifier
-                    .height(40.dp)
+                    .height(48.dp)
                     .clip(RoundedCornerShape(20.dp))
-                    .background(if (canSend) c.accent else c.surface2, RoundedCornerShape(20.dp))
-                    .padding(horizontal = 16.dp),
+                    .clickable(enabled = canSend, role = Role.Button, onClick = onSend),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = stringResource(R.string.l1_reply_button),
-                    style = AppTheme.type.smallSemi,
-                    color = if (canSend) c.onAccent else c.muted
-                )
+                Box(
+                    Modifier
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(if (canSend || sending) c.accent else c.surface2, RoundedCornerShape(20.dp))
+                        .padding(horizontal = 16.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (sending) {
+                        CircularProgressIndicator(
+                            color = c.onAccent,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    } else {
+                        Text(
+                            text = stringResource(R.string.l1_reply_button),
+                            style = AppTheme.type.smallSemi,
+                            color = if (canSend) c.onAccent else c.muted
+                        )
+                    }
+                }
             }
         }
     }

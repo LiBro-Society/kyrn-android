@@ -68,6 +68,29 @@ object NoteMediaExtractor {
             }
         }
 
+        if (video == null) {
+            var matchedYouTubeUrl: String? = null
+            for (m in URL_REGEX.findAll(content)) {
+                val url = trimTrailing(m.value)
+                val ytRef = YouTubeUrlParser.parse(url) ?: continue
+                if (matchedYouTubeUrl == null) {
+                    val ytThumbKey = pictures.keys.firstOrNull { YouTubeUrlParser.isYouTubeThumbnailUrl(it) }
+                    if (ytThumbKey != null) {
+                        pictures.remove(ytThumbKey)
+                    }
+                    video = NoteVideo(
+                        url = ytRef.canonicalWatchUrl,
+                        durationSeconds = null,
+                        posterUrl = ytThumbKey
+                    )
+                    matchedYouTubeUrl = url
+                    shown += url
+                } else if (url == matchedYouTubeUrl || ytRef.canonicalWatchUrl == video?.url) {
+                    shown += url
+                }
+            }
+        }
+
         var text = content
         for (m in URL_REGEX.findAll(content).toList().reversed()) {
             val url = trimTrailing(m.value)

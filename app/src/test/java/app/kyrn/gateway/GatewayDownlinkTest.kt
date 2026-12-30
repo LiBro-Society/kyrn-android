@@ -579,4 +579,95 @@ class GatewayDownlinkTest {
             NearbyFeedService.setShared(null)
         }
     }
+
+    @Test
+    fun `online gateway clears stale feed pull state and never swallows replies as downlinks`() {
+        val nowSec = 1_750_000_000L
+        val (peerPriv, peerPub) = NostrKeyCrypto.generateKeyPair()
+        val peerId = peerPub.take(16)
+        var online = false
+        val published = mutableListOf<NostrEvent>()
+        val nearbyAccepted = mutableListOf<NostrEvent>()
+
+        val gw = GatewayService(storage = InMemoryGatewayUplinkStorage(), clockMs = { nowSec * 1000L }).apply {
+            relaysConnected = { online }
+            isPeerVerified = { it == peerId }
+            isPeerVerifiedNearby = { it == peerId }
+            boundNostrPubkeyHex = { if (it == peerId) peerPub else null }
+            availableGatewayPeers = { listOf(peerId) }
+            feedFollowAuthors = { listOf(peerPub) }
+            sendControlToPeer = { _, _ -> true }
+            publishToRelays = { ev ->
+                published += ev
+                listOf("wss://relay.example")
+            }
+        }
+
+        assertTrue(gw.requestFeedRefreshViaMesh())
+
+        val rootId = "11".repeat(32)
+        val replyNote = signedEvent(
+            kind = NostrKind.TEXT_NOTE,
+            privHex = peerPriv,
+            pubHex = peerPub,
+            createdAt = (nowSec - 5).toInt(),
+            content = "Offline reply over Bluetooth",
+            tags = listOf(listOf("e", rootId, "", "root"), listOf("p", peerPub))
+        )
+        assertFalse(gw.handleIncomingFeedNoteEnvelope(replyNote, peerId))
+
+        online = true
+        val rootNote = signedEvent(
+            kind = NostrKind.TEXT_NOTE,
+            privHex = peerPriv,
+            pubHex = peerPub,
+            createdAt = (nowSec - 2).toInt(),
+            content = "Offline post sent to online gateway"
+        )
+        val accepted = EnvelopeValidationResult.Accepted(
+            envelope = LinkEnvelope.fromNearbyEventJson(rootNote.toJsonString(), peerPub, nowSec),
+            detail = EnvelopeDetail.NearbyPost(event = rootNote, isBoard = false, isDeletion = false)
+        )
+        val remotePeer = VerifiedNearbyPeer(
+            peerId = peerId,
+            accountPubkeyHex = peerPub,
+            capabilities = 0u,
+            nickname = "peer",
+            verifiedAtMs = nowSec * 1000L
+        )
+        NearbyFeedService.setShared(
+            NearbyFeedService(
+                enqueueEnvelope = { true },
+                onAcceptedEvent = { ev ->
+                    nearbyAccepted += ev
+                    true
+                },
+                clock = { nowSec * 1000L }
+            )
+        )
+        try {
+            assertFalse(gw.syncCallbacksForPeer(remotePeer).shouldMarkNoReGossip(accepted))
+            gw.handleAcceptedEnvelope(accepted, remotePeer)
+            assertEquals(listOf(rootNote.id), nearbyAccepted.map { it.id })
+            assertEquals(listOf(rootNote.id), published.map { it.id })
+
+            val stagedDownlinkNote = signedEvent(
+                kind = NostrKind.TEXT_NOTE,
+                privHex = peerPriv,
+                pubHex = peerPub,
+                createdAt = (nowSec - 1).toInt(),
+                content = "Staged downlink note"
+            )
+            val stagedDownlinkAccepted = EnvelopeValidationResult.Accepted(
+                envelope = LinkEnvelope.fromNearbyEventJson(stagedDownlinkNote.toJsonString(), peerPub, nowSec)
+                    .withRouting(noReGossip = true),
+                detail = EnvelopeDetail.NearbyPost(event = stagedDownlinkNote, isBoard = false, isDeletion = false)
+            )
+            gw.handleAcceptedEnvelope(stagedDownlinkAccepted, remotePeer)
+            assertEquals(1, nearbyAccepted.size)
+            assertEquals(1, published.size)
+        } finally {
+            NearbyFeedService.setShared(null)
+        }
+    }
 }

@@ -134,6 +134,19 @@ class BleScanPolicy(
         entry.zeroNewCooldownUntilMs = nowMs + burstCooldownMs
     }
 
+    fun recordInboundSyncFromDevice(deviceKey: String, nowMs: Long = clockMs()) = synchronized(lock) {
+        val target = nowMs + burstCooldownMs
+        for (entry in tracked.values) {
+            if (entry.deviceKey == deviceKey) {
+                if (!entry.hasZeroNewCooldown || target - entry.zeroNewCooldownUntilMs > 0L) {
+                    entry.hasZeroNewCooldown = true
+                    entry.zeroNewCooldownUntilMs = target
+                }
+                entry.firstSeenAtMs = nowMs
+            }
+        }
+    }
+
     fun recordDialFailure(beaconIdHex: String, nowMs: Long = clockMs()) = synchronized(lock) {
         val entry = tracked[beaconIdHex] ?: return@synchronized
         val target = nowMs + DIAL_FAILURE_BACKOFF_MS
@@ -242,10 +255,15 @@ class BleScannerController(
                             delayFn(1_000L)
                             continue
                         }
+                        synchronized(lock) {
+                            retryScanJob?.cancel()
+                            retryScanJob = null
+                        }
                         startPlatformScan(gen)
                         delayFn(policy.nextRestartDelayMs())
                         if (isSessionCurrent(gen)) {
                             stopPlatformScan()
+                            delayFn(SCAN_RESTART_SETTLE_DELAY_MS)
                         }
                     }
                 } catch (ce: CancellationException) {
@@ -304,6 +322,8 @@ class BleScannerController(
                 }
                 if (!isSessionCurrent(gen)) break
                 stopPlatformScan()
+                delayFn(SCAN_RESTART_SETTLE_DELAY_MS)
+                if (!isSessionCurrent(gen)) break
                 startPlatformScan(gen)
                 break
             }
@@ -312,6 +332,8 @@ class BleScannerController(
             if (scanSessionGen == gen && running.get()) {
                 modeSwitchJob?.cancel()
                 modeSwitchJob = pendingSwitch
+                retryScanJob?.cancel()
+                retryScanJob = null
             } else {
                 pendingSwitch.cancel()
             }
@@ -373,6 +395,10 @@ class BleScannerController(
 
     fun recordZeroNewBurst(beaconIdHex: String) {
         policy.recordZeroNewBurst(beaconIdHex)
+    }
+
+    fun recordInboundZeroNewSync(deviceKey: String) {
+        policy.recordInboundSyncFromDevice(deviceKey)
     }
 
     fun recordDialFailure(beaconIdHex: String) {
@@ -479,8 +505,16 @@ class BleScannerController(
         } catch (_: SecurityException) {
             return
         } catch (_: IllegalStateException) {
+            if (adapterProvider()?.isEnabled == true) {
+                scheduleScanFailureRetry(gen, retryAttempt)
+            }
             return
-        } ?: return
+        } ?: run {
+            if (adapterProvider()?.isEnabled == true) {
+                scheduleScanFailureRetry(gen, retryAttempt)
+            }
+            return
+        }
 
         val filter = BleBeaconCodec.buildScanFilter()
         val scanMode = if (foregroundActive.get()) {
@@ -495,6 +529,7 @@ class BleScannerController(
 
         val callback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult?) {
+                if (!isSessionCurrent(gen)) return
                 val r = result ?: return
                 val raw = r.scanRecord?.bytes ?: return
                 val key = try {
@@ -507,6 +542,8 @@ class BleScannerController(
 
             override fun onScanFailed(errorCode: Int) {
                 if (!isSessionCurrent(gen)) return
+                val isCurrentCallback = synchronized(lock) { scanCallback === this }
+                if (!isCurrentCallback) return
                 stopPlatformScan()
                 if (errorCode != SCAN_FAILED_FEATURE_UNSUPPORTED) {
                     scheduleScanFailureRetry(gen, retryAttempt)
@@ -514,24 +551,50 @@ class BleScannerController(
             }
         }
 
+        val prevScanner: BluetoothLeScanner?
+        val prevCallback: ScanCallback?
         val installed = synchronized(lock) {
             if (!running.get() || scanSessionGen != gen) {
+                prevScanner = null
+                prevCallback = null
                 false
             } else {
+                prevScanner = activeScanner
+                prevCallback = scanCallback
                 activeScanner = scanner
                 scanCallback = callback
                 true
             }
         }
         if (!installed) return
+        if (prevScanner != null && prevCallback != null) {
+            try {
+                prevScanner.stopScan(prevCallback)
+            } catch (_: SecurityException) {
+            } catch (_: Exception) {
+            }
+        }
         try {
             scanner.startScan(listOf(filter), settings, callback)
+            val stillCurrent = synchronized(lock) {
+                running.get() && scanSessionGen == gen && scanCallback === callback
+            }
+            if (!stillCurrent) {
+                try {
+                    scanner.stopScan(callback)
+                } catch (_: SecurityException) {
+                } catch (_: Exception) {
+                }
+            }
         } catch (_: SecurityException) {
             stopPlatformScan()
         } catch (_: IllegalArgumentException) {
             stopPlatformScan()
         } catch (_: IllegalStateException) {
             stopPlatformScan()
+            if (adapterProvider()?.isEnabled == true) {
+                scheduleScanFailureRetry(gen, retryAttempt)
+            }
         }
     }
 
@@ -558,6 +621,7 @@ class BleScannerController(
         const val RECENT_BEACON_TTL_MS = 60_000L
         const val MAX_IMMEDIATE_SYNC_PEERS = 4
         const val MAX_RECENT_BEACONS_PER_DEVICE = 2
+        const val SCAN_RESTART_SETTLE_DELAY_MS = 150L
         private val SCAN_RETRY_DELAYS_MS = longArrayOf(2_000L, 5_000L, 10_000L)
     }
 }

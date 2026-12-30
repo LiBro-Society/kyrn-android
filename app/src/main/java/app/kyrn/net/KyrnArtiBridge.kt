@@ -1,11 +1,5 @@
 package app.kyrn.net
 
-/**
- * Native Tor Arti engine interface.
- *
- * Implemented in production by [KyrnArtiBridge] (backed by `libkyrn_arti.so` wrapping
- * MIT/Apache-2.0 `arti-client 0.49.0` / Arti `2.9.0`) and faked in unit tests.
- */
 interface ArtiEngine {
     fun version(): String
     fun start(dataDir: String): Int

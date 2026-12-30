@@ -47,6 +47,7 @@ class BleAdvertiserServer(
     private var activeScope: CoroutineScope? = null
     private var activeBeaconId: ByteArray? = null
     private var activeForegroundMode: Boolean = false
+    private var desiredForegroundMode: Boolean = false
     private var activeGeneration: Long = 0L
     private val activeClientSockets = LinkedHashSet<BluetoothSocket>()
 
@@ -97,6 +98,7 @@ class BleAdvertiserServer(
             activeScope = scope
             activeBeaconId = beaconCopy
             activeForegroundMode = foreground
+            desiredForegroundMode = foreground
         }
 
         val advStarted = startPlatformAdvertising(
@@ -135,7 +137,8 @@ class BleAdvertiserServer(
         val oldPowerJob: Job?
 
         synchronized(lock) {
-            if (serverSocket == null || activeForegroundMode == foreground) return
+            if (serverSocket == null || desiredForegroundMode == foreground) return
+            desiredForegroundMode = foreground
             scope = activeScope ?: return
             psm = currentPsm ?: return
             beaconId = activeBeaconId?.copyOf() ?: return

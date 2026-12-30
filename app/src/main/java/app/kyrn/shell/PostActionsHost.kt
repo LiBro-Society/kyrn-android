@@ -98,6 +98,7 @@ fun rememberPostActions(
         return synchronized(quotingLock) { norm in activeQuotingPosts }
     }
     var video by remember { mutableStateOf<String?>(null) }
+    var videoPoster by remember { mutableStateOf<String?>(null) }
     var confirmDeletePost by remember { mutableStateOf<FeedPost?>(null) }
     var deletingPost by remember { mutableStateOf(false) }
     var activeUndoToastSerial by remember { mutableStateOf<Int?>(null) }
@@ -428,7 +429,16 @@ fun rememberPostActions(
         pendingUndoIds + inFlightTipPostIds + quotingTipPostIds
     }
 
-    video?.let { FullScreenVideo(url = it, onClose = { video = null }) }
+    video?.let {
+        FullScreenVideo(
+            url = it,
+            onClose = {
+                video = null
+                videoPoster = null
+            },
+            posterUrl = videoPoster
+        )
+    }
 
     confirmDeletePost?.let { target ->
         val c = AppTheme.colors
@@ -852,8 +862,11 @@ fun rememberPostActions(
                         ShellToast.show(linkCopied)
                     }
                 }
-                PostAction.PlayVideo ->
-                    video = NoteMediaExtractor.extract(post.text, PostMediaCache.imeta(db, id)).video?.url
+                PostAction.PlayVideo -> {
+                    val v = NoteMediaExtractor.extract(post.text, PostMediaCache.imeta(db, id)).video
+                    video = v?.url
+                    videoPoster = v?.posterUrl
+                }
                 PostAction.LoadPicture -> onLoadPicture(id)
                 PostAction.Delete -> {
                     if (me != null && post.pubkey.equals(me, ignoreCase = true) && !deletingPost) {

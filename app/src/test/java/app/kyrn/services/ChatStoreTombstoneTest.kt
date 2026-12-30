@@ -189,4 +189,151 @@ class ChatStoreTombstoneTest {
             ctx.deleteDatabase(upgradeDb)
         }
     }
+
+    @Test
+    fun replayAfterRestartAndReadDoesNotResurrectUnread() {
+        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        assertEquals(
+            MessageInsertStatus.INSERTED,
+            store.insertMessageIfAbsent(convId, msg("dm1", "hi"), arrivalSeq = 1L, incrementUnread = true, owner = owner)
+        )
+        assertEquals(1, store.loadSnapshotSync(owner = owner).unreadCounts[convId])
+
+        assertTrue(store.setUnreadCount(convId, 0, owner = owner))
+        val afterRead = store.loadSnapshotSync(owner = owner)
+        assertEquals(null, afterRead.unreadCounts[convId])
+        assertTrue("dm1" in afterRead.readMessageIds)
+
+        store.closeForTest()
+        val reopened = ChatStore(ctx, databaseName = dbName, cipher = cipher, ownerPubkeyProvider = { owner })
+        try {
+            assertEquals(
+                MessageInsertStatus.ALREADY_EXISTS,
+                reopened.insertMessageIfAbsent(convId, msg("dm1", "hi"), arrivalSeq = 2L, incrementUnread = true, owner = owner)
+            )
+            val afterReplay = reopened.loadSnapshotSync(owner = owner)
+            assertEquals(null, afterReplay.unreadCounts[convId])
+            assertTrue("dm1" in afterReplay.readMessageIds)
+
+            assertEquals(
+                MessageInsertStatus.INSERTED,
+                reopened.insertMessageIfAbsent(convId, msg("dm2", "new"), arrivalSeq = 3L, incrementUnread = true, owner = owner)
+            )
+            assertEquals(1, reopened.loadSnapshotSync(owner = owner).unreadCounts[convId])
+        } finally {
+            reopened.closeForTest()
+        }
+    }
+
+    @Test
+    fun chatStateHubReplayAfterHistoryReleaseDoesNotResurrectUnread() {
+        ChatStateHub.clear()
+        ChatStateHub.setChatStoreForTest(store)
+        try {
+            assertTrue(ChatStateHub.addPrivateMessageDurably(convId, msg("m1", "first")))
+            assertTrue(ChatStateHub.addPrivateMessageDurably(convId, msg("m2", "second")))
+            assertEquals(2, ChatStateHub.unreadPrivateMessageCounts.value[convId])
+
+            ChatStateHub.clearUnreadPrivateChat(convId)
+            ChatStateHub.awaitConversationPersistence()
+            assertEquals(null, ChatStateHub.unreadPrivateMessageCounts.value[convId])
+
+            ChatStateHub.releasePrivateConversationHistory(convId)
+            assertEquals(1, ChatStateHub.privateMessages.value[convId]?.size)
+
+            assertFalse(ChatStateHub.addPrivateMessageDurably(convId, msg("m1", "first")))
+            assertEquals(null, ChatStateHub.unreadPrivateMessageCounts.value[convId])
+        } finally {
+            ChatStateHub.setChatStoreForTest(null)
+            ChatStateHub.clear()
+        }
+    }
+
+    @Test
+    fun deleteMessageAcrossAliasesAndEmptyCleanup() {
+        val aliasA = "nostr_1111222233334444"
+        val aliasB = "mesh_peer_11112222"
+        assertTrue(store.upsertMessage(aliasA, msg("m1", "hello"), arrivalSeq = 1L, owner = owner))
+        assertTrue(store.upsertMessage(aliasB, msg("m2", "world"), arrivalSeq = 2L, owner = owner))
+
+        assertTrue(store.deleteMessageAcrossAliases(listOf(aliasA, aliasB), "m1", owner = owner))
+        assertTrue(store.isMessageDeleted("m1", owner = owner))
+        assertFalse(store.upsertMessage(aliasA, msg("m1", "hello"), arrivalSeq = 3L, owner = owner))
+
+        assertTrue(store.deleteConversations(listOf(aliasA, aliasB), owner = owner))
+        val snap = store.loadSnapshotSync(owner = owner)
+        assertEquals(null, snap.messagesByConversation[aliasA])
+        assertEquals(null, snap.messagesByConversation[aliasB])
+        assertTrue(store.isMessageDeleted("m2", owner = owner))
+    }
+
+    @Test
+    fun hubRemoveMessageRemovesAcrossAliasMismatch() {
+        ChatStateHub.clear()
+        ChatStateHub.setChatStoreForTest(store)
+        try {
+            val rawAlias = "peer_alias_9999"
+            assertTrue(ChatStateHub.addPrivateMessageDurably(rawAlias, msg("m_only", "bye")))
+            assertEquals(1, ChatStateHub.privateMessages.value[rawAlias]?.size)
+
+            ChatStateHub.removePrivateMessage("other_canonical_key", "m_only")
+            ChatStateHub.awaitConversationPersistence()
+            assertEquals(null, ChatStateHub.privateMessages.value[rawAlias])
+            assertTrue(store.isMessageDeleted("m_only", owner = ChatStore.currentOwnerPubkey()))
+        } finally {
+            ChatStateHub.setChatStoreForTest(null)
+            ChatStateHub.clear()
+        }
+    }
+
+    @Test
+    fun paymentDeleteHandlesKasAndBaseOutgoingAndTombstones() {
+        val peer = "b".repeat(64)
+        val otherPeer = "c".repeat(64)
+        val txIn = "1".repeat(64)
+        val txOutSent = "2".repeat(64)
+        val txOutPending = "3".repeat(64)
+
+        val kasEntries = listOf(
+            app.kyrn.shell.ChatPaymentEntry(txIn, peer, outgoing = false, amountSompi = 100L, address = "kaspa:qq", timestampMs = 1L, ownerPubkey = owner),
+            app.kyrn.shell.ChatPaymentEntry(txOutSent, peer, outgoing = true, amountSompi = 200L, address = "kaspa:qq", timestampMs = 2L, dmSent = true, ownerPubkey = owner),
+            app.kyrn.shell.ChatPaymentEntry(txOutPending, peer, outgoing = true, amountSompi = 300L, address = "kaspa:qq", timestampMs = 3L, dmSent = false, ownerPubkey = owner),
+            app.kyrn.shell.ChatPaymentEntry(txIn, otherPeer, outgoing = false, amountSompi = 400L, address = "kaspa:qq", timestampMs = 4L, ownerPubkey = owner)
+        )
+        val kasAfter = app.kyrn.shell.ChatPaymentStore.removePeerFromChatInList(kasEntries, owner, peer)
+        assertEquals(2, kasAfter.size)
+        val kasPending = kasAfter.first { it.txId == txOutPending }
+        assertTrue(kasPending.hiddenInChat)
+        assertEquals(otherPeer, kasAfter.first { it.txId == txIn }.peerPubkey)
+
+        val baseHashIn = "0x" + "1".repeat(64)
+        val baseHashSent = "0x" + "2".repeat(64)
+        val baseHashPending = "0x" + "3".repeat(64)
+        val baseEntries = listOf(
+            app.kyrn.shell.BaseChatPaymentEntry(baseHashIn, peer, outgoing = false, asset = "usdc_base", amountUnits = "1000000", address = "0x" + "a".repeat(40), timestampMs = 1L, ownerPubkey = owner),
+            app.kyrn.shell.BaseChatPaymentEntry(baseHashSent, peer, outgoing = true, asset = "eth_base", amountUnits = "1000", address = "0x" + "a".repeat(40), timestampMs = 2L, ownerPubkey = owner, noticeSent = true),
+            app.kyrn.shell.BaseChatPaymentEntry(baseHashPending, peer, outgoing = true, asset = "usdc_base", amountUnits = "500000", address = "0x" + "a".repeat(40), timestampMs = 3L, ownerPubkey = owner, noticeSent = false),
+            app.kyrn.shell.BaseChatPaymentEntry(baseHashIn, otherPeer, outgoing = false, asset = "usdc_base", amountUnits = "1000000", address = "0x" + "a".repeat(40), timestampMs = 4L, ownerPubkey = owner)
+        )
+        val baseAfter = app.kyrn.shell.BaseChatPaymentStore.removePeerFromChatInList(baseEntries, owner, peer)
+        assertEquals(2, baseAfter.size)
+        assertTrue(baseAfter.first { it.txHash == baseHashPending }.hiddenInChat)
+        assertEquals(otherPeer, baseAfter.first { it.txHash == baseHashIn }.peerPubkey)
+
+        val kasTomb = app.kyrn.shell.ChatPaymentStore.incomingTombstoneId(peer, txIn)
+        val baseTomb = app.kyrn.shell.BaseChatPaymentStore.incomingTombstoneId(peer, baseHashIn)
+        val otherAccount = "d".repeat(64)
+        assertTrue(store.recordDeletedTombstones(listOf(kasTomb, baseTomb), owner = owner))
+        assertTrue(store.isMessageDeleted(kasTomb, owner = owner))
+        assertTrue(store.isMessageDeleted(baseTomb, owner = owner))
+        assertFalse(store.isMessageDeleted(kasTomb, owner = otherAccount))
+        assertFalse(store.isMessageDeleted(baseTomb, owner = otherAccount))
+
+        val otherTomb = app.kyrn.shell.ChatPaymentStore.incomingTombstoneId(peer, "9".repeat(64))
+        assertTrue(store.recordDeletedTombstones(listOf(otherTomb), owner = otherAccount))
+        assertTrue(store.clearOtherOwners(owner))
+        assertTrue(store.isMessageDeleted(kasTomb, owner = owner))
+        assertTrue(store.isMessageDeleted(baseTomb, owner = owner))
+        assertFalse(store.isMessageDeleted(otherTomb, owner = otherAccount))
+    }
 }

@@ -20,7 +20,9 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import app.kyrn.feed.FeedAccount
 import app.kyrn.net.RouteController
 import app.kyrn.service.KyrnNotifier
@@ -36,18 +38,34 @@ import app.kyrn.util.KyrnConstants
 
 class KyrnActivity : ComponentActivity() {
     private val coordinator: AppCoordinator by viewModels()
-    private val meshReady = mutableStateOf(false)
     private var blePermissionPromptedOnce = false
+    private var pendingResumeAfterBtEnable = false
+    private var pendingResumeAfterAppSettings = false
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
+        if (PermissionController.hasRequiredBlePermissions(this)) {
+            SyncForegroundService.markUserResumed()
+        }
         refreshNearbyStateAndStartIfReady()
     }
 
     private val enableBtLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
-    ) {
+    ) { result ->
+        if (pendingResumeAfterAppSettings) {
+            pendingResumeAfterAppSettings = false
+            if (PermissionController.hasRequiredBlePermissions(this)) {
+                SyncForegroundService.markUserResumed()
+            }
+        } else if (pendingResumeAfterBtEnable) {
+            pendingResumeAfterBtEnable = false
+            val st = PermissionController.radioStatus(this)
+            if (result.resultCode == RESULT_OK || st == RadioStatus.ENABLED || st == RadioStatus.TURNING_ON) {
+                SyncForegroundService.markUserResumed()
+            }
+        }
         refreshNearbyStateAndStartIfReady()
     }
 
@@ -68,8 +86,10 @@ class KyrnActivity : ComponentActivity() {
             ) {
                 if (SyncForegroundService.isRunning) {
                     refreshNearbyStateOnly()
-                } else {
+                } else if (PermissionController.radioStatus(this@KyrnActivity) == RadioStatus.ENABLED) {
                     refreshNearbyStateAndStartIfReady()
+                } else {
+                    refreshNearbyStateOnly()
                 }
             }
         }
@@ -77,6 +97,8 @@ class KyrnActivity : ComponentActivity() {
 
     private val onNearbyOpenedCallback: () -> Unit = { onNearbyRequested(promptIfMissing = true) }
     private val onNearbyFixCallback: () -> Unit = { onNearbyRequested(promptIfMissing = true) }
+    private val onNearbyRefreshCallback: () -> Unit = { refreshNearbyStateAndStartIfReady() }
+    private val onOpenBatterySettingsCallback: () -> Unit = { openAppBatterySettings() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -92,6 +114,8 @@ class KyrnActivity : ComponentActivity() {
 
         ShellNavigator.onNearbyOpened = onNearbyOpenedCallback
         NearbyRadio.onFix = onNearbyFixCallback
+        NearbyRadio.onRefresh = onNearbyRefreshCallback
+        NearbyRadio.onOpenBatterySettings = onOpenBatterySettingsCallback
 
         val navRequest = if (savedInstanceState == null) {
             parseNotificationNavigationRequest(intent)
@@ -108,6 +132,9 @@ class KyrnActivity : ComponentActivity() {
         setContent {
             ShellTheme {
                 val accountState by FeedAccount.state.collectAsState()
+                val meshReady by remember {
+                    NearbyRadio.state.map { it.isReady }.distinctUntilChanged()
+                }.collectAsState(initial = NearbyRadio.state.value.isReady)
 
                 LaunchedEffect(accountState.hasAccount, accountState.wiping) {
                     if (accountState.hasAccount && !accountState.wiping) {
@@ -115,7 +142,7 @@ class KyrnActivity : ComponentActivity() {
                     }
                 }
 
-                AppShell(chatViewModel = coordinator, meshReady = meshReady.value)
+                AppShell(chatViewModel = coordinator, meshReady = meshReady)
             }
         }
     }
@@ -156,6 +183,8 @@ class KyrnActivity : ComponentActivity() {
         runCatching { unregisterReceiver(forceFinishReceiver) }
         if (ShellNavigator.onNearbyOpened === onNearbyOpenedCallback) ShellNavigator.onNearbyOpened = null
         if (NearbyRadio.onFix === onNearbyFixCallback) NearbyRadio.onFix = null
+        if (NearbyRadio.onRefresh === onNearbyRefreshCallback) NearbyRadio.onRefresh = null
+        if (NearbyRadio.onOpenBatterySettings === onOpenBatterySettingsCallback) NearbyRadio.onOpenBatterySettings = null
         super.onDestroy()
     }
 
@@ -194,12 +223,20 @@ class KyrnActivity : ComponentActivity() {
         }
     }
 
-    private fun refreshNearbyStateOnly() {
-        PermissionController.publishRadioState(this, bleRequired = true)
-        val granted = PermissionController.hasRequiredBlePermissions(this) &&
-            PermissionController.isLocationServiceSatisfied(this)
-        val radio = PermissionController.radioStatus(this)
-        meshReady.value = granted && radio == RadioStatus.ENABLED
+    private fun refreshNearbyStateOnly(): PermissionController.RadioSnapshot {
+        NearbyRadio.batteryUnrestricted.value = PermissionController.isBatteryUnrestricted(this)
+        return PermissionController.snapshotAndPublish(this, bleRequired = true)
+    }
+
+    private fun openAppBatterySettings() {
+        runCatching {
+            startActivity(
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", packageName, null)
+                )
+            )
+        }
     }
 
     private fun consumeNotificationNavigationExtras(target: Intent?) {
@@ -209,12 +246,16 @@ class KyrnActivity : ComponentActivity() {
     }
 
     private fun refreshNearbyStateAndStartIfReady() {
-        refreshNearbyStateOnly()
+        val snap = refreshNearbyStateOnly()
+        if (!snap.hasBlePermissions && SyncForegroundService.isRunning) {
+            SyncForegroundService.stop(this, byUser = false)
+            return
+        }
         val accountState = FeedAccount.state.value
-        if (meshReady.value &&
+        if (snap.uiState.isReady &&
             !accountState.wiping &&
             accountState.hasAccount &&
-            !SyncForegroundService.userStoppedNearby &&
+            !snap.userStopped &&
             !LinkServiceHolder.isRadioRunning()
         ) {
             SyncForegroundService.startIfPermitted(this)
@@ -222,13 +263,13 @@ class KyrnActivity : ComponentActivity() {
     }
 
     private fun onNearbyRequested(promptIfMissing: Boolean) {
-        SyncForegroundService.userStoppedNearby = false
-        val status = PermissionController.radioStatus(this)
+        val snap = refreshNearbyStateOnly()
+        if (snap.status == RadioStatus.NOT_SUPPORTED) {
+            return
+        }
         val missing = PermissionController.permissionsToRequest(this)
-        val hasBle = PermissionController.hasRequiredBlePermissions(this)
-        val locationSatisfied = PermissionController.isLocationServiceSatisfied(this)
         when {
-            !hasBle && promptIfMissing && missing.isNotEmpty() -> {
+            !snap.hasBlePermissions && promptIfMissing && missing.isNotEmpty() -> {
                 val requiredMissing = PermissionController.requiredBlePermissions().filter { perm ->
                     androidx.core.content.ContextCompat.checkSelfPermission(
                         this,
@@ -241,6 +282,7 @@ class KyrnActivity : ComponentActivity() {
                     blePermissionPromptedOnce = true
                     permissionLauncher.launch(missing)
                 } else {
+                    pendingResumeAfterAppSettings = true
                     runCatching {
                         enableBtLauncher.launch(
                             Intent(
@@ -251,17 +293,27 @@ class KyrnActivity : ComponentActivity() {
                     }
                 }
             }
-            hasBle && !locationSatisfied && promptIfMissing -> {
-                runCatching {
-                    enableBtLauncher.launch(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
-                }
+            snap.hasBlePermissions && snap.status == RadioStatus.TURNING_ON -> {
+                SyncForegroundService.markUserResumed()
+                refreshNearbyStateOnly()
             }
-            hasBle && status == RadioStatus.DISABLED && promptIfMissing -> {
+            snap.hasBlePermissions && snap.status == RadioStatus.DISABLED && promptIfMissing -> {
+                pendingResumeAfterBtEnable = true
                 runCatching {
                     enableBtLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
                 }
             }
-            else -> refreshNearbyStateAndStartIfReady()
+            snap.hasBlePermissions && !snap.locationSatisfied && promptIfMissing -> {
+                SyncForegroundService.markUserResumed()
+                refreshNearbyStateOnly()
+                runCatching {
+                    enableBtLauncher.launch(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                }
+            }
+            else -> {
+                SyncForegroundService.markUserResumed()
+                refreshNearbyStateAndStartIfReady()
+            }
         }
     }
 

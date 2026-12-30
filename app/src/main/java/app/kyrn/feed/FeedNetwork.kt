@@ -137,17 +137,39 @@ object FeedNetwork {
     private const val MAX_FETCH_EVENTS = 500
 
     internal class ReadDoneTracker(
-        private val eoseQuorum: Int = READ_EOSE_QUORUM
+        private val eoseQuorum: Int = READ_EOSE_QUORUM,
+        requiredRelays: Collection<String> = emptyList(),
+        private val minRequiredEose: Int = 0
     ) {
         private val eoseRelays = ConcurrentHashMap.newKeySet<String>()
+        private val requiredSet: Set<String> = requiredRelays
+            .mapNotNull {
+                Nip65RelayList.normalizeRelayUrl(it)
+                    ?: it.trim().lowercase().trimEnd('/').takeIf { s -> s.isNotEmpty() }
+            }
+            .toSet()
+        private val effectiveRequiredEose: Int = minOf(minRequiredEose.coerceAtLeast(0), requiredSet.size)
         private val done = CompletableDeferred<Unit>()
+
+        private fun isSatisfied(): Boolean {
+            if (eoseQuorum <= 0 && effectiveRequiredEose <= 0) return true
+            if (eoseRelays.size < eoseQuorum) return false
+            if (effectiveRequiredEose > 0) {
+                var matched = 0
+                for (r in eoseRelays) {
+                    if (r in requiredSet) matched++
+                }
+                if (matched < effectiveRequiredEose) return false
+            }
+            return true
+        }
 
         fun onEose(relayUrl: String) {
             val normalized = Nip65RelayList.normalizeRelayUrl(relayUrl)
                 ?: relayUrl.trim().lowercase().trimEnd('/')
             if (normalized.isEmpty()) return
             eoseRelays.add(normalized)
-            if (eoseQuorum <= 0 || eoseRelays.size >= eoseQuorum) {
+            if (isSatisfied()) {
                 done.complete(Unit)
             }
         }
@@ -158,12 +180,12 @@ object FeedNetwork {
 
         fun eoseCount(): Int = eoseRelays.size
 
-        fun isDone(): Boolean = eoseQuorum <= 0 || done.isCompleted
+        fun isDone(): Boolean = isSatisfied() || done.isCompleted
 
         fun eoseRelayUrls(): Set<String> = eoseRelays.toSet()
 
         suspend fun awaitDone(timeoutMs: Long = READ_DONE_TIMEOUT_MS): Boolean {
-            if (eoseQuorum <= 0 || eoseRelays.size >= eoseQuorum) return true
+            if (isDone()) return true
             if (timeoutMs <= 0L) return done.isCompleted
             return withTimeoutOrNull(timeoutMs) {
                 done.await()
@@ -389,6 +411,75 @@ object FeedNetwork {
     private val pendingHomePosts = ArrayList<FeedPost>()
     private var homePostFlushJob: Job? = null
     private const val HOME_POST_BATCH_MS = 120L
+
+    internal fun isHomeFollowingAuthor(
+        pubkeyHex: String?,
+        follows: Set<String> = _follows.value,
+        ownPubkeyHex: String? = FeedAccount.state.value.publicKeyHex
+    ): Boolean {
+        val norm = pubkeyHex?.trim()?.lowercase().orEmpty()
+        if (norm.isEmpty()) return false
+        val me = ownPubkeyHex?.trim()?.lowercase()
+        return norm in follows || (me != null && norm == me)
+    }
+
+    internal fun isHomeFollowingPost(
+        post: FeedPost,
+        follows: Set<String> = _follows.value,
+        ownPubkeyHex: String? = FeedAccount.state.value.publicKeyHex
+    ): Boolean =
+        isHomeFollowingAuthor(post.pubkey, follows, ownPubkeyHex) ||
+            isHomeFollowingAuthor(post.repostedByPubkey, follows, ownPubkeyHex)
+
+    private fun resyncSeenIdsToHome() {
+        val keptIds = synchronized(postsStateLock) {
+            HashSet<String>(homeHeadPosts.size + _homeOlderPosts.value.size).apply {
+                homeHeadPosts.forEach { add(it.id) }
+                _homeOlderPosts.value.forEach { add(it.id) }
+            }
+        }
+        seenIds.retainAll(keptIds)
+        seenIds.addAll(keptIds)
+    }
+
+    internal fun hydrateFollowingFromCache(
+        context: Context,
+        resolvedFollows: Set<String> = _follows.value
+    ): List<FeedPost> {
+        val app = context.applicationContext
+        val ownPub = FeedAccount.state.value.publicKeyHex?.trim()?.lowercase()
+        val homeAuthors = homeAuthorBatches(resolvedFollows, ownPub).flatten()
+        val db = try { FeedDatabase.getInstance(app) } catch (_: Exception) { null }
+        val deleted = _deletedPostIds.value
+        val cachedPosts = if (db != null && homeAuthors.isNotEmpty()) {
+            val ownAndFollowed = try { db.getCachedPostsForAuthors(homeAuthors, MAX_POSTS) } catch (_: Exception) { emptyList() }
+            val cachedReposts = try { db.getRepostsBy(homeAuthors, MAX_POSTS) } catch (_: Exception) { emptyList() }
+            (ownAndFollowed + cachedReposts)
+                .filterNot { it.id.trim().lowercase() in deleted }
+                .filter { isHomeFollowingPost(it, resolvedFollows, ownPub) }
+        } else {
+            emptyList()
+        }
+        val cap = homePerAuthorCap(resolvedFollows.size)
+        synchronized(homePostBatchLock) {
+            if (pendingHomePosts.isNotEmpty()) {
+                pendingHomePosts.retainAll { isHomeFollowingPost(it, resolvedFollows, ownPub) }
+            }
+        }
+        updateHomeHead { cur ->
+            val keptCur = cur.filter { isHomeFollowingPost(it, resolvedFollows, ownPub) }
+            PostFilter.capPerAuthor(
+                (keptCur + cachedPosts).sortedByDescending { it.sortTime }.distinctBy { it.id },
+                cap
+            ).take(MAX_POSTS)
+        }
+        val currentHome = _posts.value
+        if (currentHome.isNotEmpty()) {
+            seenIds.addAll(currentHome.map { it.id })
+            refreshStatsLocked(app, currentHome.map { it.id })
+        }
+        return currentHome
+    }
 
     private fun updateHomeHead(transform: (List<FeedPost>) -> List<FeedPost>) {
         synchronized(postsStateLock) {
@@ -671,23 +762,7 @@ object FeedNetwork {
                         _deletedPostIds.update { it + deletedIds }
                     }
 
-                    val cachedReposts = try {
-                        db.getRepostsBy(homeAuthorBatches(resolvedFollows, FeedAccount.state.value.publicKeyHex).flatten(), MAX_POSTS)
-                    } catch (_: Exception) {
-                        emptyList()
-                    }
-                    val cachedPosts = db.getCachedPosts(MAX_POSTS) + cachedReposts
-                    if (cachedPosts.isNotEmpty()) {
-                        seenIds.addAll(cachedPosts.map { it.id })
-                        val cap = homePerAuthorCap(resolvedFollows.size)
-                        updateHomeHead { cur ->
-                            PostFilter.capPerAuthor(
-                                (cur + cachedPosts).sortedByDescending { it.sortTime }.distinctBy { it.id },
-                                cap
-                            ).take(MAX_POSTS)
-                        }
-                        refreshStatsLocked(app, _posts.value.map { it.id })
-                    }
+                    val hydratedHome = hydrateFollowingFromCache(app, resolvedFollows)
 
                     val cachedNearby = db.getNearbyPosts(limit = MAX_NEARBY_POSTS)
                     if (cachedNearby.isNotEmpty()) {
@@ -706,7 +781,7 @@ object FeedNetwork {
 
                     queueProfiles(
                         resolvedFollows +
-                            cachedPosts.map { it.pubkey } +
+                            hydratedHome.map { it.pubkey } +
                             cachedNearby.map { it.pubkey } +
                             cachedNearbyReplies.map { it.pubkey }
                     )
@@ -826,8 +901,10 @@ object FeedNetwork {
         val base = ownPublishRelays(context, kind)
         return if (kind == NostrKind.METADATA || kind == NostrKind.TEXT_NOTE) {
             (base + healthyPoolRelays(context)).distinct()
+        } else if (kind == NostrKind.RELAY_LIST) {
+            (base + healthyPoolRelays(context) + directoryRelays).distinct()
         } else if (kind == NostrKind.DM_RELAY_LIST) {
-            (base + RelayPool.dmInboxRelays()).distinct()
+            (base + RelayPool.dmInboxRelays() + directoryRelays).distinct()
         } else if (kind == PqPrekey.KIND) {
             (healthyPoolRelays(context) + RelayPool.dmInboxRelays()).distinct()
         } else {
@@ -999,6 +1076,7 @@ object FeedNetwork {
         }
         cancelHomeLoadMore(resetPaging = true)
         stopHome(context)
+        resyncSeenIdsToHome()
         retryMissingProfiles()
         startHome(context)
     }
@@ -1007,6 +1085,7 @@ object FeedNetwork {
         val active = synchronized(homeLock) { homeSubId != null || homeJob?.isActive == true }
         if (!active) return false
         cancelHomeLoadMore(resetPaging = true)
+        resyncSeenIdsToHome()
         retryMissingProfiles()
         synchronized(homeLock) {
             val id = homeSubId
@@ -1261,6 +1340,11 @@ object FeedNetwork {
         if (ev.createdAt > now + FUTURE_SLACK_SECONDS || ev.createdAt <= 0) return
         if (ev.id.length != 64) return
         if (ev.id.trim().lowercase() in _deletedPostIds.value) return
+        val followsNow = _follows.value
+        val ownPubNow = FeedAccount.state.value.publicKeyHex
+        if ((ownPubNow != null || followsNow.isNotEmpty()) && !isHomeFollowingAuthor(ev.pubkey, followsNow, ownPubNow)) {
+            return
+        }
         if (seenIds.size > MAX_SEEN_IDS) seenIds.clear()
         if (!seenIds.add(ev.id)) return
         if (pendingVerify.get() >= MAX_PENDING_VERIFY) return
@@ -1290,6 +1374,11 @@ object FeedNetwork {
         val now = (System.currentTimeMillis() / 1000).toInt()
         if (ev.createdAt > now + FUTURE_SLACK_SECONDS || ev.createdAt <= 0) return
         if (ev.id.length != 64) return
+        val followsNow = _follows.value
+        val ownPubNow = FeedAccount.state.value.publicKeyHex
+        if ((ownPubNow != null || followsNow.isNotEmpty()) && !isHomeFollowingAuthor(ev.pubkey, followsNow, ownPubNow)) {
+            return
+        }
         if (seenIds.size > MAX_SEEN_IDS) seenIds.clear()
         if (!seenIds.add(ev.id)) return
         if (pendingVerify.get() >= MAX_PENDING_VERIFY) return
@@ -2231,7 +2320,8 @@ object FeedNetwork {
         _alerts.value = try { db?.getAlerts().orEmpty() } catch (_: Exception) { emptyList() }
         _deletedPostIds.value = try { db?.getDeletedPostIds().orEmpty() } catch (_: Exception) { emptySet() }
         _pendingPublishes.value = try { db?.getPendingPublishes().orEmpty() } catch (_: Exception) { emptyList() }
-        queueProfiles(_follows.value + _nearbyPosts.value.map { it.pubkey } + _nearbyReplies.value.map { it.pubkey })
+        hydrateFollowingFromCache(app, _follows.value)
+        queueProfiles(_follows.value + _posts.value.map { it.pubkey } + _nearbyPosts.value.map { it.pubkey } + _nearbyReplies.value.map { it.pubkey })
         refreshStatsLocked(app, _posts.value.map { it.id } + _nearbyPosts.value.map { it.id })
         if (wasHomeActive && !offlineForTests) {
             startHome(app)
@@ -2288,6 +2378,8 @@ object FeedNetwork {
             _follows.value = db.getFollows()
             update.follows.filter { it !in current }
         }
+        hydrateFollowingFromCache(app, _follows.value)
+        resyncSeenIdsToHome()
         homePager.allowMore()
         queueProfiles(added)
         refreshHomeIfActive(app)
@@ -2316,6 +2408,8 @@ object FeedNetwork {
             _follows.value = db.getFollows()
             seed
         }
+        hydrateFollowingFromCache(app, _follows.value)
+        resyncSeenIdsToHome()
         homePager.allowMore()
         queueProfiles(seed)
         return true
@@ -2396,6 +2490,8 @@ object FeedNetwork {
                         db.getFollows().also { _follows.value = it }
                     } ?: return@withLock false
                     followsChanged = true
+                    hydrateFollowingFromCache(app, updatedFollows)
+                    resyncSeenIdsToHome()
                     homePager.allowMore()
                     queueProfiles(updatedFollows)
                 } else {
@@ -2502,6 +2598,8 @@ object FeedNetwork {
             FeedAccount.markFollowTouched(context, norm)
             db.getFollows().also { _follows.value = it }
         } ?: return false
+        hydrateFollowingFromCache(context, updated)
+        resyncSeenIdsToHome()
         homePager.allowMore()
         refreshHomeIfActive(context)
 
@@ -3373,15 +3471,22 @@ object FeedNetwork {
         val follows = _follows.value.ifEmpty {
             try { FeedDatabase.getInstance(context).getFollows() } catch (_: Exception) { emptySet() }
         }
+        val ownPub = FeedAccount.state.value.publicKeyHex?.trim()?.lowercase()?.takeIf { HEX64.matches(it) }
+        val readAuthors = buildList {
+            if (ownPub != null) add(ownPub)
+            follows.forEach { pk ->
+                val norm = pk.trim().lowercase()
+                if (norm.isNotEmpty() && norm != ownPub) add(norm)
+            }
+        }
         val followRelayLists = HashMap<String, List<Nip65RelayList.RelayEntry>>(relayLists)
-        follows.forEach { pk ->
-            val norm = pk.trim().lowercase()
+        readAuthors.forEach { norm ->
             if (!followRelayLists.containsKey(norm)) {
                 val entries = relayEntriesFor(context, norm)
                 if (entries.isNotEmpty()) followRelayLists[norm] = entries
             }
         }
-        val base = Nip65RelayList.targetRelaysForFeedRead(chosenPool, followRelayLists, follows)
+        val base = Nip65RelayList.targetRelaysForFeedRead(chosenPool, followRelayLists, readAuthors)
             .filterNot { RelayHealth.shared.isDroppedOut(it) }
         return try {
             RelayPool.getInstance(context).rankRelaysByLatency(base)
@@ -3944,12 +4049,23 @@ object FeedNetwork {
                 } catch (_: Exception) { }
             }
             val pool = healthyPoolRelays(context)
-            val authorWrite = Nip65RelayList.capAuthorWriteRelays(relayEntriesFor(context, norm), pool)
+            val authorEntries = relayEntriesFor(context, norm)
+            val authorWrite = Nip65RelayList.capAuthorWriteRelays(authorEntries, pool)
             val target = (pool + authorWrite).distinct()
+            val normalizedTarget = target.mapNotNull { Nip65RelayList.normalizeRelayUrl(it) }.toSet()
+            val authorWriteInTarget = authorEntries
+                .filter { it.write }
+                .mapNotNull { Nip65RelayList.normalizeRelayUrl(it.url) }
+                .filter { it in normalizedTarget }
+                .distinct()
             val m = manager(context, target)
             val found = ConcurrentHashMap<String, NostrEvent>()
             val reposts = ConcurrentHashMap<String, NostrEvent>()
-            val tracker = ReadDoneTracker(readQuorumFor(target))
+            val tracker = ReadDoneTracker(
+                eoseQuorum = readQuorumFor(target),
+                requiredRelays = authorWriteInTarget,
+                minRequiredEose = minOf(READ_EOSE_QUORUM, authorWriteInTarget.size)
+            )
             val filter = if (includeReposts) {
                 NostrFilter(
                     authors = listOf(norm),
@@ -4069,11 +4185,30 @@ object FeedNetwork {
             stored
         }
 
-    internal fun curatedStreamFilter(limit: Int = CURATED_STREAM_LIMIT): NostrFilter =
-        NostrFilter(
-            kinds = listOf(NostrKind.TEXT_NOTE),
-            limit = limit.coerceIn(1, MAX_FETCH_EVENTS)
-        )
+    private val CURATED_LABEL_REGEX = Regex("^[a-z0-9][a-z0-9_-]{0,31}$")
+    private const val MAX_CURATED_REGION_LABELS = 8
+
+    internal fun sanitizeRegionLabels(regionLabels: List<String>): List<String> =
+        regionLabels
+            .asSequence()
+            .map { it.trim().lowercase(java.util.Locale.ROOT) }
+            .filter { CURATED_LABEL_REGEX.matches(it) }
+            .distinct()
+            .take(MAX_CURATED_REGION_LABELS)
+            .toList()
+            .ifEmpty { listOf("global") }
+
+    internal fun curatedStreamFilter(
+        limit: Int = CURATED_STREAM_LIMIT,
+        regionLabels: List<String> = StarterPacks.regionLabelsFor(StarterPacks.resolveDeviceLocation(), includeCountry = false)
+    ): NostrFilter {
+        val cleanLabels = sanitizeRegionLabels(regionLabels)
+        return NostrFilter.Builder()
+            .kinds(NostrKind.TEXT_NOTE)
+            .tag("l", *cleanLabels.toTypedArray())
+            .limit(limit.coerceIn(1, MAX_FETCH_EVENTS))
+            .build()
+    }
 
     suspend fun fetchCuratedStreamPosts(
         context: Context,
@@ -4087,8 +4222,15 @@ object FeedNetwork {
             val m = manager(context, target)
             val found = ConcurrentHashMap<String, NostrEvent>()
             val tracker = ReadDoneTracker(eoseQuorum = 1)
+            val torEnabled = app.kyrn.net.RouteController.modeFlow.value == app.kyrn.net.RouteMode.TOR ||
+                app.kyrn.net.RouteController.statusFlow.value.mode == app.kyrn.net.RouteMode.TOR ||
+                app.kyrn.net.RouteController.getMode(context) == app.kyrn.net.RouteMode.TOR
+            val regionLabels = StarterPacks.regionLabelsFor(
+                StarterPacks.resolveDeviceLocation(),
+                includeCountry = !torEnabled
+            )
             val subId = m.subscribe(
-                filter = curatedStreamFilter(limit),
+                filter = curatedStreamFilter(limit, regionLabels),
                 handler = { ev ->
                     val maxCreatedAt = (System.currentTimeMillis() / 1000).toInt() + FUTURE_SLACK_SECONDS
                     if (found.size < MAX_FETCH_EVENTS &&
@@ -4368,7 +4510,13 @@ object FeedNetwork {
             ) {
                 val priv = FeedAccount.privateKeyHex(context)
                 if (priv != null) {
+                    val floorNorm = Nip65RelayList.normalizeRelayUrl(app.kyrn.nostr.RelayListConfig.FLOOR_RELAY)
+                        ?: app.kyrn.nostr.RelayListConfig.FLOOR_RELAY.lowercase().trimEnd('/')
                     val defaultList = chosenPoolRelays().ifEmpty { relays }
+                        .mapNotNull { Nip65RelayList.normalizeRelayUrl(it) }
+                        .filterNot { it.equals(floorNorm, ignoreCase = true) }
+                        .distinct()
+                        .ifEmpty { app.kyrn.nostr.Nip17InboxRelays.OWN_INBOX_RELAYS }
                     val rlEv = NostrEvent.createRelayList(defaultList.map { it to null }, myPub, priv)
                     if (isVerifiedEvent(rlEv)) {
                         try { db.putRelayListIfNewer(rlEv) } catch (_: Exception) { }
@@ -4378,8 +4526,8 @@ object FeedNetwork {
                             _pendingPublishes.value = db.getPendingPublishes()
                         } catch (_: Exception) { }
                         if (!offlineForTests) {
-                            val profTargets = profileRelaysForRead()
-                            manager(context, profTargets).sendEvent(rlEv, profTargets)
+                            val rlTargets = publishTargetsForEvent(context, NostrKind.RELAY_LIST)
+                            manager(context, rlTargets).sendEvent(rlEv, rlTargets)
                         }
                     }
                 }
@@ -4525,6 +4673,8 @@ object FeedNetwork {
         try { PqOwnPrekeys.wipe(context) } catch (_: Exception) { }
         try { PqPins.wipe(context) } catch (_: Exception) { }
         try { PictureLoader.clear(context) } catch (_: Exception) { }
+        try { StarterPacks.clearCache(context) } catch (_: Exception) { }
+        try { app.kyrn.feed.media.YouTubePlayerCleanup.wipeAll(context) } catch (_: Exception) { }
         try { BoardService.wipeForPanic(context) } catch (_: Exception) { }
         try { NearbyFeedService.tryGetShared()?.wipe() } catch (_: Exception) { }
         hydrated.set(false)

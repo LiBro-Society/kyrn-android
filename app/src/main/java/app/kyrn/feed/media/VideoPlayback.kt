@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
@@ -11,6 +12,7 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import app.kyrn.net.HttpClientProvider
@@ -21,6 +23,10 @@ import java.io.File
 object VideoPlayback {
     internal const val CACHE_DIR_NAME = "media3"
     internal const val CACHE_MAX_BYTES: Long = 64L * 1024 * 1024
+    internal const val MIN_BUFFER_MS = 15_000
+    internal const val MAX_BUFFER_MS = 30_000
+    internal const val BUFFER_FOR_PLAYBACK_MS = 750
+    internal const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 1_500
 
     private val lock = Any()
     @Volatile
@@ -30,7 +36,8 @@ object VideoPlayback {
 
     internal val mediaCallFactory: Call.Factory = Call.Factory { request ->
         val url = request.url
-        val isLoopback = url.host == "127.0.0.1" || url.host.equals("localhost", ignoreCase = true) || url.host == "::1"
+        val isLoopback = app.kyrn.BuildConfig.DEBUG &&
+            (url.host == "127.0.0.1" || url.host.equals("localhost", ignoreCase = true) || url.host == "::1")
         if (!url.isHttps && !isLoopback) {
             throw java.io.IOException("Refused non-HTTPS video media URL")
         }
@@ -46,10 +53,21 @@ object VideoPlayback {
             .setUpstreamDataSourceFactory(networkDataSourceFactory(callFactory))
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
+    internal fun fastStartLoadControl(): DefaultLoadControl =
+        DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                MIN_BUFFER_MS,
+                MAX_BUFFER_MS,
+                BUFFER_FOR_PLAYBACK_MS,
+                BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS
+            )
+            .build()
+
     fun newPlayer(context: Context): ExoPlayer {
         val app = context.applicationContext
         return ExoPlayer.Builder(app)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory(app)))
+            .setLoadControl(fastStartLoadControl())
             .build()
     }
 
@@ -107,6 +125,12 @@ internal object VideoPlayerRules {
         positionMs = positionMs.coerceAtLeast(0L),
         playWhenReady = wasPlaying && appInForeground && networkReady
     )
+
+    fun shouldKeepScreenOn(playWhenReady: Boolean, playbackState: Int, failed: Boolean): Boolean =
+        !failed && playWhenReady && (playbackState == Player.STATE_READY || playbackState == Player.STATE_BUFFERING)
+
+    fun isPlayingUi(playWhenReady: Boolean, playbackState: Int): Boolean =
+        playWhenReady && playbackState != Player.STATE_ENDED
 
     fun volume(state: VideoSessionState): Float = if (state.muted) 0f else 1f
 

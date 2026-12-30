@@ -513,6 +513,7 @@ class OnlineDmHandler(
             )
         ) return
         val owner = ownerPubkey ?: return
+        val writeGen = ChatPaymentStore.writeGeneration()
 
         val convKey = "nostr_${senderPubkey.take(16)}"
         val convId = ContactStore.canonicalConversationId(convKey)
@@ -558,6 +559,11 @@ class OnlineDmHandler(
             return
         }
 
+        val tombstoneKey = ChatPaymentStore.incomingTombstoneId(senderPubkey, payload.txId)
+        if (app.kyrn.services.ChatStore.getInstance(application).isMessageDeleted(tombstoneKey, owner = owner)) {
+            return
+        }
+
         val relayVerified = ChatPaymentProtocol.verifyIncomingOfflineWithWitnesses(
             payload = payload,
             senderPubkeyHex = senderPubkey,
@@ -584,7 +590,8 @@ class OnlineDmHandler(
             timestampMs = rumor.createdAt * 1000L,
             ownerPubkey = owner,
             verifiedByRelay = relayVerified,
-            fromStranger = !isKnownPeer
+            fromStranger = !isKnownPeer,
+            expectedGeneration = writeGen
         )
         if (isNew && isKnownPeer && ChatStateHub.incrementUnreadPrivateChatNotice(convId)) {
             val amtText = KaspaUnit.plain(payload.amountSompi)
@@ -648,6 +655,11 @@ class OnlineDmHandler(
             )
         ) return
 
+        val tombstoneKey = BaseChatPaymentStore.incomingTombstoneId(senderPubkey, payload.txId)
+        if (app.kyrn.services.ChatStore.getInstance(application).isMessageDeleted(tombstoneKey, owner = ownerPubkey)) {
+            return
+        }
+
         val messageId = runCatching { rumor.computeEventIdHex() }.getOrNull()?.takeIf { it.isNotBlank() } ?: return
         val convKey = "nostr_${senderPubkey.take(16)}"
         val convId = ContactStore.canonicalConversationId(convKey)
@@ -709,9 +721,7 @@ class OnlineDmHandler(
         val hasWritten = myNick.isNotEmpty() &&
             (chats[convId].orEmpty() + chats[convKey].orEmpty())
                 .any { it.sender == myNick }
-        val hasSentBase = BaseChatPaymentStore.entries.value.any {
-            it.outgoing && it.peerPubkey == senderPubkey && it.matchesOwner(ownerPubkey)
-        }
+        val hasSentBase = BaseChatPaymentStore.hasOutgoingTo(ownerPubkey, senderPubkey)
         return !RequestGate.blocksReceipt(senderPubkey, convKey, convId) && (
             follows.any { it.equals(senderPubkey, ignoreCase = true) } ||
                 InboxPrefs.accepted.value.any {

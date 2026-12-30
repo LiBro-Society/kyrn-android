@@ -66,9 +66,15 @@ import app.kyrn.ui.kit.IconButton48
 import app.kyrn.ui.kit.KaspaInlineText
 import app.kyrn.ui.kit.icons.AppIcons
 import app.kyrn.wallet.AssetId
+import app.kyrn.ui.screens.common.ComposerVideoPreview
 import app.kyrn.ui.screens.common.FullScreenPhotoViewer
+import app.kyrn.ui.screens.common.MediaStatusBar
+import app.kyrn.ui.screens.common.OfflineRadioStrip
 import app.kyrn.ui.screens.common.RemoteImage
+import app.kyrn.shell.NearbyRadioState
 import app.kyrn.ui.screens.post.LinkifiedPostText
+import app.kyrn.ui.screens.post.PostVideo
+import app.kyrn.ui.screens.post.VideoUi
 
 enum class DeliveryStatus { DELIVERED, DELIVERED_NEARBY, VIA_NEARBY, ON_ITS_WAY, WAITING }
 
@@ -85,6 +91,7 @@ sealed interface ChatItem {
         val text: String,
         val status: DeliveryStatus? = null,
         val pictures: List<String> = emptyList(),
+        val video: VideoUi? = null,
         val transferProgress: Float? = null,
         val transferFailed: Boolean = false
     ) : ChatItem
@@ -133,9 +140,16 @@ data class ChatUiState(
     val coinEnabled: Boolean = false,
     val photoEnabled: Boolean = false,
     val uploadingPhoto: Boolean = false,
+    val hasStagedVideo: Boolean = false,
+    val stagedVideoThumb: String? = null,
+    val stagedVideoDuration: String? = null,
+    val mediaStatusLabel: String? = null,
+    val mediaProgress: Float? = null,
+    val canCancelMedia: Boolean = false,
     val headerEnabled: Boolean = true,
     val coinVisible: Boolean = true,
-    val canReceive: Boolean = true
+    val canReceive: Boolean = true,
+    val offlineRadioState: NearbyRadioState = NearbyRadioState.READY
 )
 
 data class ChatActions(
@@ -143,13 +157,17 @@ data class ChatActions(
     val onOpenProfile: () -> Unit = {},
     val onCoin: () -> Unit = {},
     val onAddPhoto: () -> Unit = {},
+    val onRemoveStagedVideo: () -> Unit = {},
+    val onCancelMedia: () -> Unit = {},
+    val onPlayVideo: (url: String, posterUrl: String?) -> Unit = { _, _ -> },
     val onCoinDisabled: () -> Unit = {},
     val onPhotoDisabled: () -> Unit = {},
     val onOpenPayment: (String) -> Unit = {},
     val onLongPressMessage: (String) -> Unit = {},
     val onComposerChange: (String) -> Unit = {},
     val onSend: () -> Unit = {},
-    val onRetryPhoto: (String) -> Unit = {}
+    val onRetryPhoto: (String) -> Unit = {},
+    val onFixRadio: () -> Unit = {}
 )
 
 @Composable
@@ -287,12 +305,35 @@ fun ChatScreen(state: ChatUiState, on: ChatActions, modifier: Modifier = Modifie
             }
         }
         if (state.uploadingPhoto) {
-            LinearProgressIndicator(
-                modifier = Modifier
+            MediaStatusBar(
+                label = state.mediaStatusLabel,
+                progress = state.mediaProgress,
+                canCancel = state.canCancelMedia,
+                onCancel = on.onCancelMedia
+            )
+        }
+        if (state.canReceive && state.hasStagedVideo) {
+            Box(
+                Modifier
                     .fillMaxWidth()
-                    .height(3.dp),
-                color = c.accent,
-                trackColor = c.accent.copy(alpha = 0.2f)
+                    .background(c.bg)
+                    .padding(start = 16.dp, end = 16.dp, top = 8.dp)
+            ) {
+                ComposerVideoPreview(
+                    thumbnailUri = state.stagedVideoThumb,
+                    duration = state.stagedVideoDuration,
+                    onRemove = on.onRemoveStagedVideo,
+                    width = 112.dp,
+                    height = 72.dp,
+                    enabled = !state.uploadingPhoto
+                )
+            }
+        }
+        if (state.canReceive && state.offlineRadioState.isUnavailableForOffline) {
+            OfflineRadioStrip(
+                radioState = state.offlineRadioState,
+                onFix = on.onFixRadio,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
             )
         }
         if (state.canReceive) Composer(state, on) else CannotReceiveNotice()
@@ -439,6 +480,16 @@ private fun TextBubble(
                                 onLoadedChange = { photoLoaded = it }
                             )
                         }
+                    }
+                    item.video?.let { video ->
+                        PostVideo(
+                            video = video,
+                            onPlay = { video.videoUrl?.let { url -> on.onPlayVideo(url, video.thumbnailUrl) } },
+                            onLongClick = { on.onLongPressMessage(item.id) },
+                            modifier = Modifier.padding(
+                                top = if (item.text.isNotBlank() || visiblePictures.isNotEmpty()) 8.dp else 0.dp
+                            )
+                        )
                     }
                     if (item.transferProgress != null && !item.transferFailed) {
                         LinearProgressIndicator(
@@ -701,7 +752,7 @@ private fun CannotReceiveNotice() {
 @Composable
 private fun Composer(state: ChatUiState, on: ChatActions) {
     val c = AppTheme.colors
-    val canSend = state.composerText.isNotBlank()
+    val canSend = !state.uploadingPhoto && (state.composerText.isNotBlank() || state.hasStagedVideo)
     Row(
         Modifier
             .fillMaxWidth()
@@ -726,7 +777,7 @@ private fun Composer(state: ChatUiState, on: ChatActions) {
         }
         IconButton48(
             icon = AppIcons.Image,
-            contentDescription = stringResource(R.string.l1_add_photo),
+            contentDescription = stringResource(R.string.l1_add_media),
             onClick = if (state.photoEnabled) on.onAddPhoto else on.onPhotoDisabled,
             tint = if (state.photoEnabled) c.muted else c.muted.copy(alpha = 0.35f),
             iconSize = 22.dp,

@@ -114,7 +114,8 @@ data class TipActions(
     val onConfirm: () -> Unit = {},
     val onAddKas: () -> Unit = {},
     val onAddFunds: () -> Unit = {},
-    val onUseWalletApp: () -> Unit = {}
+    val onUseWalletApp: () -> Unit = {},
+    val onFixRadio: () -> Unit = {}
 )
 
 @Composable
@@ -348,19 +349,57 @@ private fun KasTipFooter(state: TipUiState, on: TipActions) {
                 modifier = Modifier.fillMaxWidth().padding(top = 12.dp)
             )
         }
-        val offlineText = if (state.offline == OfflineNote.BLUETOOTH_OFF) {
-            stringResource(R.string.l2_offline_bluetooth_off)
-        } else {
-            null
+        val offlineText = when (state.offline) {
+            OfflineNote.BLUETOOTH_OFF -> stringResource(R.string.l2_offline_bluetooth_off)
+            OfflineNote.LOCATION_OFF -> stringResource(R.string.l2_offline_location_off)
+            OfflineNote.NEEDS_PERMISSION -> stringResource(R.string.l2_offline_needs_permission)
+            OfflineNote.NEARBY_OFF -> stringResource(R.string.l2_offline_nearby_off)
+            OfflineNote.NOT_SUPPORTED -> stringResource(R.string.l2_offline_not_supported)
+            else -> null
+        }
+        val offlineActionRes = when (state.offline) {
+            OfflineNote.BLUETOOTH_OFF, OfflineNote.NEARBY_OFF -> R.string.c3_offline_turn_on_action
+            OfflineNote.LOCATION_OFF -> R.string.c3_offline_open_settings_action
+            OfflineNote.NEEDS_PERMISSION -> R.string.c3_offline_allow_action
+            else -> null
         }
         if (offlineText != null) {
-            KaspaInlineText(
-                offlineText,
-                style = AppTheme.type.caption,
-                color = c.warn,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().padding(top = 10.dp)
-            )
+            val shape = RoundedCornerShape(12.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp)
+                    .heightIn(min = if (offlineActionRes != null) 48.dp else 0.dp)
+                    .clip(shape)
+                    .background(c.surface, shape)
+                    .border(1.dp, c.line, shape)
+                    .then(
+                        if (offlineActionRes != null) {
+                            Modifier.clickable(role = Role.Button, onClick = on.onFixRadio)
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                KaspaInlineText(
+                    offlineText,
+                    style = AppTheme.type.caption,
+                    color = c.warn,
+                    modifier = Modifier.weight(1f)
+                )
+                if (offlineActionRes != null) {
+                    Text(
+                        stringResource(offlineActionRes),
+                        style = AppTheme.type.captionSemi,
+                        color = c.accent,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
         }
     } else {
         NotEnoughBlock(state.selectedAmount, on)

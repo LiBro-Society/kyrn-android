@@ -3,10 +3,6 @@ package app.kyrn.util
 import android.content.Context
 import java.util.UUID
 
-/**
- * Clean-room application constants owned by Kyrn (pure MPL-2.0).
- * Keeps Kyrn's own BLE service/characteristic UUIDs and internal intent/permission identifiers.
- */
 object KyrnConstants {
     object Ble {
         val SERVICE_UUID: UUID = UUID.fromString("FBFBF912-1154-4E7C-A54C-FB48B893A131")

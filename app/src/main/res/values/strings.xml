@@ -659,4 +659,13 @@
     <string name="pq_owned_elsewhere_nudge">Restore your backup to use your wallet and private messages on this phone too.</string>
     <string name="pq_use_this_phone">Use this phone for messages</string>
     <string name="pq_key_changed">%1$s\'s message key changed</string>
+    <string name="youtube_badge" tools:ignore="MissingTranslation">YouTube</string>
+    <string name="youtube_badge_shorts" tools:ignore="MissingTranslation">YouTube Shorts</string>
+    <string name="youtube_tor_disabled" tools:ignore="MissingTranslation">In-app YouTube playback is disabled in Tor mode.</string>
+    <string name="youtube_copy_link" tools:ignore="MissingTranslation">Copy link</string>
+    <string name="youtube_link_copied" tools:ignore="MissingTranslation">Link copied</string>
+    <string name="youtube_open_externally" tools:ignore="MissingTranslation">Open externally (outside Tor)</string>
+    <string name="youtube_open_in_youtube" tools:ignore="MissingTranslation">Open in YouTube</string>
+    <string name="youtube_player_close" tools:ignore="MissingTranslation">Close</string>
+    <string name="youtube_player_load_error" tools:ignore="MissingTranslation">Couldn\'t load video here.</string>
 </resources>

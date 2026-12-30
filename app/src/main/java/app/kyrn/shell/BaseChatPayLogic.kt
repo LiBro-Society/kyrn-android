@@ -246,7 +246,7 @@ object BaseChatPayLogic {
         val normPeer = peerPubkey?.trim()?.lowercase(Locale.ROOT)
         if (normPeer.isNullOrEmpty() || ownerPubkey.isNullOrBlank()) return emptyList()
         return entries
-            .filter { it.matchesOwner(ownerPubkey) && it.peerPubkey == normPeer }
+            .filter { !it.hiddenInChat && it.matchesOwner(ownerPubkey) && it.peerPubkey == normPeer }
             .mapNotNull { entry ->
                 cardItem(
                     entry = entry,

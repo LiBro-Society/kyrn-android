@@ -21,21 +21,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
-/**
- * Clean-room `connectedDevice` foreground service for Layer B nearby BLE sync (pure MPL-2.0).
- *
- * Lifecycle rules:
- * - Started ONLY when the app is in foreground / user-initiated AND BLE permissions are granted.
- * - Calls [startForegroundCompat] BEFORE starting [LinkController] so API 29+ never raises
- *   `ForegroundServiceDidNotStartInTimeException`.
- * - Runs vault/prekey/controller startup on [Dispatchers.IO] (never blocks the main thread).
- * - Watches system Bluetooth (and API 29–30 Location) state transitions so Airplane mode or
- *   Quick Settings toggles cleanly stop and restart BLE radio without requiring an app restart.
- * - Respects explicit user "Stop Nearby" opt-out until the user explicitly re-enables Nearby.
- * - Never auto-started from `Application.onCreate()` or `BOOT_COMPLETED`.
- */
 class SyncForegroundService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var radioReceiverRegistered = false
@@ -49,46 +38,50 @@ class SyncForegroundService : Service() {
             ) {
                 return
             }
-            PermissionController.publishRadioState(this@SyncForegroundService, bleRequired = true)
-            val btEnabled = PermissionController.radioStatus(this@SyncForegroundService) == RadioStatus.ENABLED
-            val locOk = PermissionController.isLocationServiceSatisfied(this@SyncForegroundService)
-            val permsOk = PermissionController.hasRequiredBlePermissions(this@SyncForegroundService)
-            val pausedReason = when {
-                !btEnabled -> "Bluetooth is off"
-                !locOk -> "Turn on Location to scan nearby"
-                !permsOk -> "Bluetooth permission required"
-                else -> null
-            }
-            KyrnNotifier.updateOngoingSyncNotification(this@SyncForegroundService, pausedReason)
+            val snap = PermissionController.snapshotAndPublish(this@SyncForegroundService, bleRequired = true)
+            if (snap.userStopped || !isRunning) return
 
             radioTransitionJob?.cancel()
             val gen = startGeneration.incrementAndGet()
+
+            if (snap.status == RadioStatus.TURNING_ON && snap.locationSatisfied && snap.hasBlePermissions) {
+                if (canContinueStartup(gen)) {
+                    KyrnNotifier.updateOngoingSyncNotification(
+                        this@SyncForegroundService,
+                        pausedReason = "Starting Bluetooth…"
+                    )
+                }
+                radioTransitionJob = serviceScope.launch {
+                    runCatching {
+                        delay(TURNING_ON_FALLBACK_MS)
+                        if (!canContinueStartup(gen)) return@launch
+                        reconcileRadioForGeneration(gen)
+                    }
+                }
+                return
+            }
+
+            val pausedReason = pausedReasonFor(snap)
+            if (pausedReason != null) {
+                if (canContinueStartup(gen)) {
+                    KyrnNotifier.updateOngoingSyncNotification(this@SyncForegroundService, pausedReason)
+                }
+            } else if (!LinkServiceHolder.isRadioRunning() && canContinueStartup(gen)) {
+                KyrnNotifier.updateOngoingSyncNotification(
+                    this@SyncForegroundService,
+                    pausedReason = "Starting Nearby…"
+                )
+            }
+
             radioTransitionJob = serviceScope.launch {
                 runCatching {
-                    if (!btEnabled || !locOk || !permsOk) {
+                    if (pausedReason != null) {
                         LinkServiceHolder.tryGetLinkController()?.onBluetoothDisabled()
                         return@launch
                     }
                     delay(RADIO_RESTORE_DEBOUNCE_MS)
                     if (!canContinueStartup(gen) || !FeedAccount.state.value.hasAccount) return@launch
-                    if (PermissionController.radioStatus(this@SyncForegroundService) != RadioStatus.ENABLED ||
-                        !PermissionController.isLocationServiceSatisfied(this@SyncForegroundService)
-                    ) {
-                        return@launch
-                    }
-                    val controller = LinkServiceHolder.getOrCreate(applicationContext)
-                    if (!isServiceAllowed()) {
-                        runCatching { controller.stop() }
-                        return@launch
-                    }
-                    if (!canContinueStartup(gen)) return@launch
-                    controller.restartAfterRadioAvailable()
-                    if (!isServiceAllowed()) {
-                        runCatching { controller.stop() }
-                        return@launch
-                    }
-                    if (!canContinueStartup(gen)) return@launch
-                    FeedNetwork.enqueueOwnPqPrekeyToQueue(applicationContext, controller.envelopeQueue)
+                    reconcileRadioForGeneration(gen)
                 }
             }
         }
@@ -102,7 +95,10 @@ class SyncForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!PermissionController.hasRequiredBlePermissions(this)) {
+        if (userStoppedNearby ||
+            FeedAccount.state.value.wiping ||
+            !PermissionController.hasRequiredBlePermissions(this)
+        ) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 runCatching { startForegroundCompat() }
             }
@@ -118,35 +114,87 @@ class SyncForegroundService : Service() {
         serviceScope.launch {
             runCatching {
                 if (!canContinueStartup(gen)) return@launch
-                val btEnabled = PermissionController.radioStatus(this@SyncForegroundService) == RadioStatus.ENABLED
-                val locOk = PermissionController.isLocationServiceSatisfied(this@SyncForegroundService)
-                if (!btEnabled || !locOk) {
-                    val reason = if (!btEnabled) "Bluetooth is off" else "Turn on Location to scan nearby"
-                    KyrnNotifier.updateOngoingSyncNotification(this@SyncForegroundService, reason)
-                    LinkServiceHolder.tryGetLinkController()?.onBluetoothDisabled()
-                    return@launch
-                }
-                KyrnNotifier.updateOngoingSyncNotification(this@SyncForegroundService, pausedReason = null)
-                val controller = LinkServiceHolder.getOrCreate(applicationContext)
-                if (!isServiceAllowed()) {
-                    runCatching { controller.stop() }
-                    return@launch
-                }
-                if (!canContinueStartup(gen)) return@launch
-                val wasStopped = controller.radioState.value == LinkRadioState.STOPPED ||
-                    controller.radioState.value == LinkRadioState.ERROR
-                if (wasStopped) {
-                    controller.start()
-                    if (!isServiceAllowed()) {
-                        runCatching { controller.stop() }
-                        return@launch
-                    }
-                    if (!canContinueStartup(gen)) return@launch
-                    FeedNetwork.enqueueOwnPqPrekeyToQueue(applicationContext, controller.envelopeQueue)
-                }
+                reconcileRadioForGeneration(gen, isInitialStart = true)
             }
         }
         return START_NOT_STICKY
+    }
+
+    private fun pausedReasonFor(snap: PermissionController.RadioSnapshot): String? = when {
+        !snap.hasBlePermissions -> "Bluetooth permission required"
+        snap.status == RadioStatus.NOT_SUPPORTED -> "Bluetooth isn't available"
+        snap.status == RadioStatus.DISABLED -> "Bluetooth is off — resumes when turned on"
+        !snap.locationSatisfied -> "Location is off — turn on to scan nearby"
+        snap.status == RadioStatus.TURNING_ON -> "Starting Bluetooth…"
+        else -> null
+    }
+
+    private fun isRadioActivelyRunning(state: LinkRadioState): Boolean =
+        state == LinkRadioState.SCANNING_ONLY ||
+            state == LinkRadioState.ADVERTISING_AND_SCANNING ||
+            state == LinkRadioState.SILENT_GAP
+
+    private suspend fun reconcileRadioForGeneration(gen: Long, isInitialStart: Boolean = false) {
+        if (!canContinueStartup(gen)) return
+        val snap = PermissionController.snapshotAndPublish(this, bleRequired = true)
+        if (!canContinueStartup(gen)) return
+        val paused = pausedReasonFor(snap)
+        if (paused != null) {
+            if (canContinueStartup(gen)) {
+                KyrnNotifier.updateOngoingSyncNotification(this, paused)
+            }
+            if (snap.status != RadioStatus.TURNING_ON) {
+                LinkServiceHolder.tryGetLinkController()?.onBluetoothDisabled()
+            } else if (isInitialStart) {
+                delay(TURNING_ON_FALLBACK_MS)
+                if (canContinueStartup(gen)) reconcileRadioForGeneration(gen, isInitialStart = false)
+            }
+            return
+        }
+        if (!FeedAccount.state.value.hasAccount) return
+        val controller = LinkServiceHolder.getOrCreate(applicationContext)
+        if (!isServiceAllowed()) {
+            runCatching { controller.stop() }
+            return
+        }
+        if (!canContinueStartup(gen)) return
+        val wasStopped = controller.radioState.value == LinkRadioState.STOPPED ||
+            controller.radioState.value == LinkRadioState.ERROR
+        if (wasStopped) {
+            if (canContinueStartup(gen)) {
+                KyrnNotifier.updateOngoingSyncNotification(this, pausedReason = "Starting Nearby…")
+            }
+            if (isInitialStart) {
+                controller.start()
+            } else {
+                controller.restartAfterRadioAvailable()
+            }
+            if (!isServiceAllowed()) {
+                runCatching { controller.stop() }
+                return
+            }
+            if (!canContinueStartup(gen)) return
+            if (controller.radioState.value == LinkRadioState.STARTING) {
+                withTimeoutOrNull(RADIO_START_SETTLE_TIMEOUT_MS) {
+                    controller.radioState.first { it != LinkRadioState.STARTING }
+                }
+                if (!canContinueStartup(gen)) return
+            }
+            if (isRadioActivelyRunning(controller.radioState.value)) {
+                FeedNetwork.enqueueOwnPqPrekeyToQueue(applicationContext, controller.envelopeQueue)
+            }
+        }
+        if (!canContinueStartup(gen)) return
+        val current = controller.radioState.value
+        val notifReason = when {
+            isRadioActivelyRunning(current) -> null
+            current == LinkRadioState.STARTING -> "Starting Nearby…"
+            else -> pausedReasonFor(PermissionController.snapshotAndPublish(this, bleRequired = true))
+                ?: "Nearby paused"
+        }
+        if (canContinueStartup(gen)) {
+            KyrnNotifier.updateOngoingSyncNotification(this, pausedReason = notifReason)
+        }
     }
 
     override fun onDestroy() {
@@ -155,6 +203,10 @@ class SyncForegroundService : Service() {
         isRunning = false
         serviceScope.cancel()
         runCatching { LinkServiceHolder.tryGetLinkController()?.stop() }
+        runCatching {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
+            nm?.cancel(KyrnNotifier.SYNC_NOTIFICATION_ID)
+        }
         super.onDestroy()
     }
 
@@ -208,7 +260,11 @@ class SyncForegroundService : Service() {
 
     companion object {
         private const val RADIO_RESTORE_DEBOUNCE_MS = 350L
+        private const val TURNING_ON_FALLBACK_MS = 2_500L
+        private const val RADIO_START_SETTLE_TIMEOUT_MS = 5_000L
         private val startGeneration = AtomicLong(0L)
+        private val desiredStateEpoch = AtomicLong(0L)
+        private val stateLock = Any()
 
         @Volatile
         internal var userStoppedNearby: Boolean = false
@@ -216,6 +272,17 @@ class SyncForegroundService : Service() {
         @Volatile
         internal var isRunning: Boolean = false
             private set
+
+        internal fun markUserStoppedAndCaptureEpoch(): Long = synchronized(stateLock) {
+            userStoppedNearby = true
+            startGeneration.incrementAndGet()
+            desiredStateEpoch.incrementAndGet()
+        }
+
+        internal fun markUserResumed(): Long = synchronized(stateLock) {
+            userStoppedNearby = false
+            desiredStateEpoch.incrementAndGet()
+        }
 
         fun startIfPermitted(context: Context): Boolean {
             if (userStoppedNearby) return false
@@ -229,15 +296,45 @@ class SyncForegroundService : Service() {
             }.getOrDefault(false)
         }
 
-        fun stop(context: Context, byUser: Boolean = false) {
-            if (byUser) {
-                userStoppedNearby = true
+        internal fun stopIfEpochMatches(context: Context, expectedEpoch: Long, byUser: Boolean = true): Boolean {
+            synchronized(stateLock) {
+                if (desiredStateEpoch.get() != expectedEpoch) return false
+                if (byUser) userStoppedNearby = true
+                startGeneration.incrementAndGet()
+                isRunning = false
             }
-            startGeneration.incrementAndGet()
-            isRunning = false
             val app = context.applicationContext ?: context
+            if (desiredStateEpoch.get() != expectedEpoch) return false
+            runCatching { PermissionController.publishRadioState(app, bleRequired = true) }
+            if (desiredStateEpoch.get() != expectedEpoch) return false
+            runCatching { LinkServiceHolder.tryGetLinkController()?.stop() }
+            if (desiredStateEpoch.get() != expectedEpoch) return false
+            runCatching { app.stopService(Intent(app, SyncForegroundService::class.java)) }
+            if (desiredStateEpoch.get() != expectedEpoch) return false
+            runCatching {
+                val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
+                nm?.cancel(KyrnNotifier.SYNC_NOTIFICATION_ID)
+            }
+            return true
+        }
+
+        fun stop(context: Context, byUser: Boolean = false) {
+            synchronized(stateLock) {
+                if (byUser) {
+                    userStoppedNearby = true
+                }
+                desiredStateEpoch.incrementAndGet()
+                startGeneration.incrementAndGet()
+                isRunning = false
+            }
+            val app = context.applicationContext ?: context
+            runCatching { PermissionController.publishRadioState(app, bleRequired = true) }
             runCatching { LinkServiceHolder.tryGetLinkController()?.stop() }
             runCatching { app.stopService(Intent(app, SyncForegroundService::class.java)) }
+            runCatching {
+                val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
+                nm?.cancel(KyrnNotifier.SYNC_NOTIFICATION_ID)
+            }
         }
     }
 }

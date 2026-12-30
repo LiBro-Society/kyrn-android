@@ -45,11 +45,18 @@ import app.kyrn.ui.kit.icons.AppIcons
 import app.kyrn.features.media.MediaHelper
 import app.kyrn.features.media.LocalChatMediaPolicy
 import app.kyrn.feed.FeedAccount
+import app.kyrn.feed.FeedActions
 import app.kyrn.feed.FeedFormat
 import app.kyrn.feed.FeedKeys
 import app.kyrn.feed.FeedNetwork
 import app.kyrn.feed.ProfileData
+import app.kyrn.feed.media.FullScreenVideo
 import app.kyrn.feed.media.NoteMediaExtractor
+import app.kyrn.feed.media.VideoPickPreview
+import app.kyrn.feed.media.VideoPrepPolicy
+import app.kyrn.feed.media.VideoPrepResult
+import app.kyrn.feed.media.VideoPreparer
+import app.kyrn.feed.media.VideoPreviewResult
 import app.kyrn.gateway.GatewayService
 import app.kyrn.kaspa.KaspaWalletRuntime
 import app.kyrn.kaspa.core.KaspaAddress
@@ -66,6 +73,7 @@ import app.kyrn.ui.screens.chat.ChatActions
 import app.kyrn.ui.screens.chat.ChatItem
 import app.kyrn.ui.screens.chat.ChatScreen
 import app.kyrn.ui.screens.chat.ChatUiState
+import app.kyrn.ui.screens.post.VideoUi
 import app.kyrn.ui.screens.tip.TipKind
 import app.kyrn.base.BaseWalletRuntime
 import app.kyrn.ui.screens.wallet.BasePaymentDetailUiState
@@ -82,6 +90,7 @@ import app.kyrn.ui.screens.messages.RequestsActions
 import app.kyrn.ui.screens.messages.RequestsScreen
 import app.kyrn.ui.screens.messages.RequestsUiState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -162,6 +171,7 @@ internal fun buildChatBubbleItem(
     }
     val extracted = if (isRequest) null else NoteMediaExtractor.extract(m.text)
     val pictures = extracted?.pictures?.map { it.url } ?: emptyList()
+    val video = extracted?.video?.let { VideoUi(it.posterUrl, PostMapping.duration(it.durationSeconds), it.url) }
     val text = extracted?.text ?: m.text
     return ChatItem.Bubble(
         id = m.id,
@@ -169,6 +179,7 @@ internal fun buildChatBubbleItem(
         text = text,
         status = status,
         pictures = pictures,
+        video = video,
         transferFailed = m.fromMe && m.transferFailed
     )
 }
@@ -207,6 +218,7 @@ fun MessagesHost(
         }
     }
     val photoLabel = context.getString(R.string.p5_chat_photo_label)
+    val videoLabel = context.getString(R.string.p5_chat_video_label)
     val deletedToast = context.getString(R.string.p5_toast_chat_deleted)
     var confirmDeleteConv by remember { mutableStateOf<MergedConversation?>(null) }
     val restoredToast = context.getString(R.string.p5_toast_restored)
@@ -220,15 +232,15 @@ fun MessagesHost(
         value = withContext(Dispatchers.IO) { PqOwnPrekeys.isOwnedElsewhere(context) }
     }
     var takingOver by remember { mutableStateOf(false) }
-    val conversations = remember(inbox, profiles, photoLabel) {
+    val conversations = remember(inbox, profiles, photoLabel, videoLabel) {
         val now = System.currentTimeMillis() / 1000
         inbox.inbox.map { conv ->
-            val preview = InboxLogic.preview(conv, photoLabel)
+            val preview = InboxLogic.preview(conv, photoLabel, videoLabel)
             ConversationRow(
                 id = conv.id,
                 pubkey = conv.avatarKey(),
                 name = conv.displayName(profiles),
-                lastText = NoteMediaExtractor.extract(preview).text.ifBlank { preview },
+                lastText = preview,
                 time = FeedFormat.age(now, conv.lastTimeMs / 1000),
                 unread = inbox.isUnread(conv),
                 avatarUrl = pictureOf(conv.accountPubkey?.let { profiles[it] })
@@ -315,6 +327,14 @@ fun MessagesHost(
                             conv.aliases.forEach { alias ->
                                 try { vm.deletePrivateConversation(alias) } catch (_: Exception) { }
                             }
+                            InboxPrefs.remove(
+                                context,
+                                conv.aliases + listOfNotNull(
+                                    conv.id,
+                                    conv.accountPubkey,
+                                    conv.accountPubkey?.let { "acct:$it" }
+                                )
+                            )
                             conv.accountPubkey?.let { ChatPaymentStore.removePeer(context, it) }
                             ShellToast.show(deletedToast)
                         }
@@ -349,6 +369,7 @@ fun RequestsHost(vm: AppCoordinator) {
     val moved = context.getString(R.string.p5_toast_request_accepted)
     val deleted = context.getString(R.string.p5_toast_request_deleted)
     val photoLabel = context.getString(R.string.p5_chat_photo_label)
+    val videoLabel = context.getString(R.string.p5_chat_video_label)
 
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
         RequestsScreen(
@@ -361,7 +382,7 @@ fun RequestsHost(vm: AppCoordinator) {
                         handle = c.accountPubkey?.let {
                             PostMapping.handleFor(profiles[it.lowercase()], it)
                         }.orEmpty(),
-                        text = InboxLogic.preview(c, photoLabel),
+                        text = InboxLogic.preview(c, photoLabel, videoLabel),
                         avatarUrl = null
                     )
                 }
@@ -376,6 +397,14 @@ fun RequestsHost(vm: AppCoordinator) {
                     val conv = inbox.find(id) ?: return@RequestsActions
                     scope.launch {
                         conv.aliases.forEach { alias -> try { vm.deletePrivateConversation(alias) } catch (_: Exception) { } }
+                        InboxPrefs.remove(
+                            context,
+                            conv.aliases + listOfNotNull(
+                                conv.id,
+                                conv.accountPubkey,
+                                conv.accountPubkey?.let { "acct:$it" }
+                            )
+                        )
                         conv.accountPubkey?.let { ChatPaymentStore.removePeer(context, it) }
                         ShellToast.show(deleted)
                     }
@@ -551,13 +580,36 @@ fun ChatHost(vm: AppCoordinator, alias: String) {
             }?.lowercase()
     }
     var uploadingPhoto by remember(alias) { mutableStateOf(false) }
+    var stagedVideo by remember(alias) { mutableStateOf<VideoPickPreview?>(null) }
+    var videoPrePrep by remember(alias) { mutableStateOf<VideoPrePrepSession?>(null) }
+    var mediaUploadJob by remember(alias) { mutableStateOf<Job?>(null) }
+    var pickSeq by remember(alias) { mutableStateOf(0) }
+    var mediaStatusBase by remember(alias) { mutableStateOf<String?>(null) }
+    var mediaProgressPct by remember(alias) { mutableStateOf<Int?>(null) }
+    var playingVideo by remember(alias) { mutableStateOf<Pair<String, String?>?>(null) }
+
+    val prePrepProgress by (videoPrePrep?.progress?.collectAsState() ?: remember { mutableStateOf(null) })
+
+    DisposableEffect(alias, ownPubkey) {
+        onDispose {
+            mediaUploadJob?.cancel()
+            videoPrePrep?.discard()
+        }
+    }
+
     val photoFailedMsg = context.getString(R.string.p5_photo_upload_failed)
+    val videoFailedMsg = context.getString(R.string.p5_video_upload_failed)
+    val videoOnlineOnlyMsg = context.getString(R.string.p5_video_online_only)
+    val videoBleOnlyMsg = context.getString(R.string.p5_video_ble_only)
+    val preparingBase = context.getString(R.string.p5_video_preparing)
+    val uploadingBase = context.getString(R.string.p5_video_uploading)
     val offlinePhotoFailedMsg = context.getString(R.string.p5_chat_photo_offline_failed)
     val offlineRetryPeerMsg = context.getString(R.string.p5_chat_photo_retry_offline)
     val coinUnavailableMsg = context.getString(R.string.p5_chat_coin_unavailable)
     val coinWalletUnavailableMsg = context.getString(R.string.p5_chat_coin_wallet_unavailable)
     val photoUnavailableMsg = context.getString(R.string.p5_chat_photo_unavailable)
     val photoLabel = context.getString(R.string.p5_chat_photo_label)
+    val isPureBleMeshPeer = account == null && !key.startsWith("nostr_")
     LaunchedEffect(vm) {
         vm.privateMediaErrors.collect { reason ->
             ShellToast.show(reason)
@@ -567,6 +619,40 @@ fun ChatHost(vm: AppCoordinator, alias: String) {
         androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri == null || uploadingPhoto) return@rememberLauncherForActivityResult
+        val pickedMime = MediaPickerLogic.resolveMime(context, uri)
+        if (VideoPrepPolicy.isVideoMime(pickedMime)) {
+            if (isPureBleMeshPeer) {
+                ShellToast.show(videoBleOnlyMsg)
+                return@rememberLauncherForActivityResult
+            }
+            if (!online || ownPubkey.isEmpty() || key.isBlank()) {
+                ShellToast.show(videoOnlineOnlyMsg)
+                return@rememberLauncherForActivityResult
+            }
+            val reqSeq = ++pickSeq
+            scope.launch {
+                when (val preview = VideoPreparer.inspectForPreview(context, uri)) {
+                    is VideoPreviewResult.Rejected -> {
+                        if (pickSeq == reqSeq) ShellToast.show(preview.reason)
+                    }
+                    is VideoPreviewResult.Ok -> {
+                        if (pickSeq != reqSeq || uploadingPhoto) {
+                            VideoPreparer.deletePreviewThumbnail(preview.preview.thumbnailUri)
+                            return@launch
+                        }
+                        videoPrePrep?.discard()
+                        stagedVideo = preview.preview
+                        videoPrePrep = VideoPrePrepSession(
+                            uri = uri,
+                            previewThumbnailUri = preview.preview.thumbnailUri,
+                            context = context,
+                            scope = scope
+                        )
+                    }
+                }
+            }
+            return@rememberLauncherForActivityResult
+        }
         val nearbyPeerIsOnlineGateway = nearbyMeshPeerId != null && try {
             GatewayService.shared.availableGatewayPeers()
                 .any { it.equals(nearbyMeshPeerId, ignoreCase = true) }
@@ -849,6 +935,14 @@ fun ChatHost(vm: AppCoordinator, alias: String) {
         }
     }
 
+    val radioState by NearbyRadio.state.collectAsState()
+    val activePct = if (uploadingPhoto && mediaStatusBase == preparingBase) prePrepProgress else mediaProgressPct
+    val effectiveMediaStatus = if (uploadingPhoto && mediaStatusBase != null) {
+        MediaPickerLogic.formatPercentLabel(mediaStatusBase!!, activePct)
+    } else {
+        null
+    }
+
     Box(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
             androidx.compose.runtime.key(ownPubkey) {
@@ -872,10 +966,22 @@ fun ChatHost(vm: AppCoordinator, alias: String) {
                             uploadingPhoto = uploadingPhoto,
                             nearbyMeshPeerId = nearbyMeshPeerId
                         ),
-                        uploadingPhoto = uploadingPhoto
+                        uploadingPhoto = uploadingPhoto,
+                        hasStagedVideo = stagedVideo != null,
+                        stagedVideoThumb = stagedVideo?.thumbnailUri,
+                        stagedVideoDuration = stagedVideo?.formattedDuration,
+                        mediaStatusLabel = effectiveMediaStatus,
+                        mediaProgress = activePct?.let { it / 100f },
+                        canCancelMedia = mediaUploadJob?.isActive == true,
+                        offlineRadioState = if (online) NearbyRadioState.READY else radioState
                     ),
                     on = ChatActions(
-                        onBack = { ShellNavigator.handleBack { false } },
+                        onBack = {
+                            mediaUploadJob?.cancel()
+                            videoPrePrep?.discard()
+                            ShellNavigator.handleBack { false }
+                        },
+                        onFixRadio = { NearbyRadio.onFix?.invoke() },
                         onOpenProfile = { account?.let { openAuthor(it, null) } },
                         onCoin = {
                             val destPub = account ?: return@ChatActions
@@ -906,9 +1012,21 @@ fun ChatHost(vm: AppCoordinator, alias: String) {
                         onAddPhoto = {
                             photoPicker.launch(
                                 androidx.activity.result.PickVisualMediaRequest(
-                                    androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly
+                                    androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageAndVideo
                                 )
                             )
+                        },
+                        onRemoveStagedVideo = {
+                            pickSeq++
+                            videoPrePrep?.discard()
+                            videoPrePrep = null
+                            stagedVideo = null
+                        },
+                        onCancelMedia = {
+                            mediaUploadJob?.cancel()
+                        },
+                        onPlayVideo = { url, poster ->
+                            if (!isRequest) playingVideo = url to poster
                         },
                         onOpenPayment = { cardId -> selectedPaymentCardId = cardId },
                         onLongPressMessage = { id ->
@@ -922,7 +1040,75 @@ fun ChatHost(vm: AppCoordinator, alias: String) {
                         },
                         onSend = {
                             val text = composer.trim()
-                            if (canReceive && text.isNotEmpty() && key.isNotBlank()) {
+                            val pendingVideo = stagedVideo
+                            val currentPrePrep = videoPrePrep
+                            if (canReceive && pendingVideo != null && key.isNotBlank() && !uploadingPhoto) {
+                                if (isPureBleMeshPeer) {
+                                    ShellToast.show(videoBleOnlyMsg)
+                                    return@ChatActions
+                                }
+                                if (!online || ownPubkey.isEmpty()) {
+                                    ShellToast.show(videoOnlineOnlyMsg)
+                                    return@ChatActions
+                                }
+                                val expectedPub = ownPubkey
+                                val actionGen = FeedActions.currentGeneration()
+                                uploadingPhoto = true
+                                mediaStatusBase = preparingBase
+                                mediaProgressPct = null
+                                lateinit var jobRef: Job
+                                jobRef = scope.launch {
+                                    try {
+                                        val session = currentPrePrep ?: VideoPrePrepSession(
+                                            uri = pendingVideo.uri,
+                                            previewThumbnailUri = pendingVideo.thumbnailUri,
+                                            context = context,
+                                            scope = scope
+                                        ).also { videoPrePrep = it }
+                                        val prepRes = session.awaitPrepared()
+                                        if (!FeedActions.isStillCurrent(actionGen, expectedPub)) return@launch
+                                        when (prepRes) {
+                                            is VideoPrepResult.Failed -> {
+                                                videoPrePrep = null
+                                                ShellToast.show(prepRes.reason)
+                                            }
+                                            is VideoPrepResult.Ok -> {
+                                                mediaStatusBase = uploadingBase
+                                                mediaProgressPct = null
+                                                when (
+                                                    val up = uploadPreparedPrivateVideo(context, prepRes.media) { pct ->
+                                                        mediaProgressPct = pct
+                                                    }
+                                                ) {
+                                                    is PrivateVideoUploadOutcome.Ok -> {
+                                                        if (!FeedActions.isStillCurrent(actionGen, expectedPub)) return@launch
+                                                        if (isRequest && conv != null) {
+                                                            InboxPrefs.accept(context, conv.id)
+                                                        }
+                                                        val payload = if (text.isEmpty()) up.url else "$text\n${up.url}"
+                                                        vm.sendDirectMessage(key, payload)
+                                                        composer = ""
+                                                        stagedVideo = null
+                                                        session.discard()
+                                                        videoPrePrep = null
+                                                    }
+                                                    is PrivateVideoUploadOutcome.Failed -> {
+                                                        ShellToast.show(up.reason ?: videoFailedMsg)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } finally {
+                                        if (mediaUploadJob === jobRef) {
+                                            uploadingPhoto = false
+                                            mediaStatusBase = null
+                                            mediaProgressPct = null
+                                            mediaUploadJob = null
+                                        }
+                                    }
+                                }
+                                mediaUploadJob = jobRef
+                            } else if (canReceive && text.isNotEmpty() && key.isNotBlank() && !uploadingPhoto) {
                                 if (isRequest && conv != null) {
                                     InboxPrefs.accept(context, conv.id)
                                 }
@@ -975,6 +1161,13 @@ fun ChatHost(vm: AppCoordinator, alias: String) {
             initialNetwork = ReceiveNetwork.BASE,
             showNetworkPicker = true
         )
+        playingVideo?.let { (url, poster) ->
+            FullScreenVideo(
+                url = url,
+                onClose = { playingVideo = null },
+                posterUrl = poster
+            )
+        }
     }
 
     val legacyConsents by vm.legacyPrivateMediaConsents.collectAsState()
