@@ -880,6 +880,17 @@ class GatewayService internal constructor(
             handleAcceptedEnvelope(accepted, remotePeer)
         }
 
+        override fun onPlayEnvelopeAccepted(accepted: EnvelopeValidationResult.Accepted): Boolean {
+            val detail = accepted.detail as? EnvelopeDetail.PlayEphemeral ?: return true
+            val ctx = appContext ?: return false
+            val res = app.kyrn.play.core.PlayService.onIncomingBleEnvelope(
+                context = ctx,
+                senderPubkeyHex = remotePeer.accountPubkeyHex,
+                envelope = detail.envelope
+            )
+            return app.kyrn.play.core.PlayService.shouldDedupBleResult(res)
+        }
+
         override fun onControlReceived(control: ControlPayload) {
             handleIncomingControl(control, remotePeer.peerId)
         }
@@ -907,18 +918,15 @@ class GatewayService internal constructor(
         val targetPub = peerPubkeyHex.trim().lowercase()
         if (!HEX64.matches(targetPub)) return false
         if (wrap.kind != NostrKind.GIFT_WRAP) return false
+        val matchedPeerId = runCatching {
+            verifiedNearbyAccountPeers().firstOrNull {
+                it.nostrPubkeyHex.trim().equals(targetPub, ignoreCase = true)
+            }?.peerId
+        }.getOrNull()
         val targetPeerId = if (requireNearbyMatch) {
-            runCatching {
-                verifiedNearbyAccountPeers().firstOrNull {
-                    it.nostrPubkeyHex.trim().equals(targetPub, ignoreCase = true)
-                }?.peerId
-            }.getOrNull() ?: return false
+            matchedPeerId ?: return false
         } else {
-            runCatching {
-                verifiedNearbyAccountPeers().firstOrNull {
-                    it.nostrPubkeyHex.trim().equals(targetPub, ignoreCase = true)
-                }?.peerId
-            }.getOrNull()
+            matchedPeerId ?: targetPub.take(16)
         }
         val json = wrap.toJsonString()
         val jsonBytes = json.toByteArray(Charsets.UTF_8)
@@ -968,6 +976,14 @@ class GatewayService internal constructor(
                 handleIncomingKaspaResult(detail.result, detail.verifiedReceipts, fromPeerId)
             }
             is EnvelopeDetail.PqPrekeyAccepted -> Unit
+            is EnvelopeDetail.PlayEphemeral -> {
+                val ctx = appContext ?: return
+                app.kyrn.play.core.PlayService.onIncomingBleEnvelope(
+                    context = ctx,
+                    senderPubkeyHex = remotePeer.accountPubkeyHex,
+                    envelope = detail.envelope
+                )
+            }
         }
     }
 

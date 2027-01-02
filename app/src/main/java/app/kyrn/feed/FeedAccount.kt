@@ -60,6 +60,7 @@ import app.kyrn.shell.AlertsSeen as KyrnShellAlertsSeen
 import app.kyrn.shell.ChatPaymentStore
 import app.kyrn.shell.InboxPrefs
 import app.kyrn.shell.NearbyBatteryHintPrefs
+import app.kyrn.play.core.PlayService
 import app.kyrn.swap.SwapTradeStore
 import app.kyrn.services.SimpleSpamGuard
 import app.kyrn.services.BlockedPeerStore
@@ -741,6 +742,7 @@ object FeedAccount {
                             setKaspaInProfile(app, true)
                         }
                     } catch (_: Exception) { }
+                    try { PlayService.clearOtherOwners(app, pub) } catch (_: Exception) { }
                     try { FeedNetwork.onAccountChanged(app) } catch (_: Exception) { }
                     try { KyrnServicesAppStateStore.reloadConversationPersistence(app) } catch (_: Exception) { }
                     try { OnlineDmService.resetSubscriptions() } catch (_: Exception) { }
@@ -960,6 +962,7 @@ object FeedAccount {
         switchingAccount: Boolean
     ) {
         if (switchingAccount) {
+            try { OnlineDmService.getInstance(app).clearAll() } catch (_: Exception) { }
             try {
                 clearAccountSessionAndCarryStores(
                     app,
@@ -974,6 +977,7 @@ object FeedAccount {
         try { ChatPaymentStore.clearOtherOwners(app, pub) } catch (_: Exception) { }
         try { CircleService.clearOtherOwners(app, pub) } catch (_: Exception) { }
         try { SwapTradeStore.getInstance(app).clearOtherOwners(pub) } catch (_: Exception) { }
+        try { PlayService.clearOtherOwners(app, pub) } catch (_: Exception) { }
         try { FeedNetwork.onAccountChanged(app) } catch (_: Exception) { }
         try { KyrnServicesAppStateStore.reloadConversationPersistence(app) } catch (_: Exception) { }
         try { OnlineDmService.resetSubscriptions() } catch (_: Exception) { }
@@ -1435,6 +1439,11 @@ object FeedAccount {
                     try { CircleService.wipe(app) } catch (_: Exception) { ok = false }
                     try {
                         if (!SwapTradeStore.wipe(app)) ok = false
+                    } catch (_: Exception) {
+                        ok = false
+                    }
+                    try {
+                        if (!PlayService.wipe(app)) ok = false
                     } catch (_: Exception) {
                         ok = false
                     }

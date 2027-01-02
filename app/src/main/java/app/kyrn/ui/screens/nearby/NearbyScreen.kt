@@ -60,7 +60,8 @@ data class NearbyUiState(
     val people: List<NearbyPerson> = emptyList(),
     val helpNearby: Boolean = false,
     val radio: NearbyRadioState = NearbyRadioState.READY,
-    val showBatteryHint: Boolean = false
+    val showBatteryHint: Boolean = false,
+    val playInviteCount: Int = 0
 )
 
 data class NearbyActions(
@@ -68,7 +69,8 @@ data class NearbyActions(
     val onHelpNearbyChange: (Boolean) -> Unit = {},
     val onFixRadio: () -> Unit = {},
     val onOpenBatterySettings: () -> Unit = {},
-    val onDismissBatteryHint: () -> Unit = {}
+    val onDismissBatteryHint: () -> Unit = {},
+    val onOpenPlay: () -> Unit = {}
 )
 
 @Composable
@@ -106,6 +108,7 @@ fun NearbyScreen(
             if (state.radio == NearbyRadioState.READY || state.people.isNotEmpty()) {
                 item(key = "people", contentType = "people") { PeopleNearby(state, on) }
             }
+            item(key = "play", contentType = "play") { PlayCard(on, state.playInviteCount) }
             if (state.radio == NearbyRadioState.READY && state.showBatteryHint) {
                 item(key = "battery_hint", contentType = "battery_hint") { BatteryHintCard(on) }
             }
@@ -297,6 +300,59 @@ private fun PeopleNearby(state: NearbyUiState, on: NearbyActions) {
 }
 
 private fun pictureFor(url: String): @Composable () -> Unit = { RemoteImage(url, null, Modifier.fillMaxSize()) }
+
+@Composable
+private fun PlayCard(on: NearbyActions, playInviteCount: Int = 0) {
+    val c = AppTheme.colors
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 6.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(if (playInviteCount > 0) c.accentSoft else c.surface)
+            .border(1.dp, if (playInviteCount > 0) c.accent else c.line, RoundedCornerShape(18.dp))
+            .clickable(role = Role.Button, onClick = on.onOpenPlay)
+            .padding(14.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier.size(40.dp).background(c.accentSoft, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            AppIcon(AppIcons.Play, tint = c.accent, size = 18.dp)
+        }
+        Column(Modifier.weight(1f)) {
+            Text(
+                stringResource(R.string.play_nearby_card_title),
+                style = AppTheme.type.bodySemi,
+                color = c.text
+            )
+            Text(
+                stringResource(R.string.play_nearby_card_body),
+                style = AppTheme.type.caption,
+                color = c.muted,
+                modifier = Modifier.padding(top = 2.dp)
+            )
+        }
+        if (playInviteCount > 0) {
+            Box(
+                Modifier
+                    .clip(CircleShape)
+                    .background(c.accent)
+                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (playInviteCount > 9) "9+" else playInviteCount.toString(),
+                    style = AppTheme.type.micro,
+                    color = c.onAccent
+                )
+            }
+        }
+        AppIcon(AppIcons.ChevronRight, tint = c.muted, size = 18.dp)
+    }
+}
 
 @Composable
 private fun BatteryHintCard(on: NearbyActions) {

@@ -13,7 +13,9 @@ import app.kyrn.link.crypto.LinkCryptoConstants
 import app.kyrn.link.crypto.LinkHelloSigner
 import app.kyrn.link.sync.EnvelopeQueue
 import app.kyrn.link.sync.LinkEnvelopeValidator
+import app.kyrn.nostr.NostrEvent
 import app.kyrn.nostr.NostrKeyCrypto
+import app.kyrn.play.core.PlayService
 import app.kyrn.services.ChatStateHub
 import app.kyrn.services.LinkOfflineTransportBridge
 import app.kyrn.services.MessageCoordinator
@@ -57,6 +59,44 @@ object LinkServiceHolder {
         return state != LinkRadioState.STOPPED && state != LinkRadioState.ERROR
     }
 
+    fun getOrCreateForAccount(context: Context, expectedOwnerPubkey: String): LinkController? =
+        synchronized(wipeLock) {
+            val expected = expectedOwnerPubkey.trim().lowercase()
+            if (expected.length != 64) return@synchronized null
+            val acct = FeedAccount.state.value
+            if (acct.wiping || !acct.hasAccount || SyncForegroundService.userStoppedNearby) {
+                return@synchronized null
+            }
+            if (!acct.publicKeyHex.equals(expected, ignoreCase = true)) {
+                return@synchronized null
+            }
+            getOrCreate(context)
+        }
+
+    fun enqueueGiftWrapForOwnerLocked(
+        context: Context,
+        expectedOwnerPubkey: String,
+        peerPubkeyHex: String,
+        wrap: NostrEvent,
+        isOnline: Boolean
+    ): Boolean = synchronized(wipeLock) {
+        val expected = expectedOwnerPubkey.trim().lowercase()
+        if (expected.length != 64) return@synchronized false
+        val acct = FeedAccount.state.value
+        if (acct.wiping || !acct.hasAccount) return@synchronized false
+        if (!acct.publicKeyHex.equals(expected, ignoreCase = true)) return@synchronized false
+        val offlineColdQueue = !isOnline && !SyncForegroundService.userStoppedNearby
+        if (offlineColdQueue && linkController == null) {
+            getOrCreate(context)
+        }
+        if (linkController == null) return@synchronized false
+        GatewayService.shared.enqueueGiftWrapForPeer(
+            peerPubkeyHex = peerPubkeyHex,
+            wrap = wrap,
+            requireNearbyMatch = !offlineColdQueue
+        )
+    }
+
     fun getOrCreate(context: Context): LinkController = synchronized(wipeLock) {
         linkController?.let { return@synchronized it }
         val app = context.applicationContext ?: context
@@ -90,6 +130,7 @@ object LinkServiceHolder {
                 true
             }.getOrDefault(false)
             runCatching { NearbyFeedService.tryGetShared()?.wipe() }
+            runCatching { PlayService.clearBleRooms() }
             clearLocked()
             queueWiped && gatewayWiped && boardWiped
         }
@@ -121,6 +162,7 @@ object LinkServiceHolder {
             runCatching { GatewayService.shared.wipeForPanic(app, resetPreferences = resetGatewayPreferences) }
             runCatching { BoardService.wipeForPanic(app) }
             runCatching { NearbyFeedService.tryGetShared()?.wipe() }
+            runCatching { PlayService.clearBleRooms() }
             clearPersistentIdentity()
             clearLocked()
             if (!wasRunning || !preserveAccountKeys || !FeedAccount.state.value.hasAccount) {

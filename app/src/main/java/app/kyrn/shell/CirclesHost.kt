@@ -417,6 +417,13 @@ fun CirclesFeedHost(meshReady: Boolean) {
                 quickPostStatusLabel = effectiveQuickStatus,
                 quickPostStatusProgress = quickActivePct?.let { it / 100f },
                 offlineRadioState = if (online) NearbyRadioState.READY else radioState,
+                playInviteCount = app.kyrn.play.core.PlayService.pendingIncomingInvites(
+                    app.kyrn.play.core.PlayService.sessions.collectAsState().value,
+                    me
+                ).count {
+                    it.transport == app.kyrn.play.core.GameTransport.CIRCLE &&
+                        it.channelId == selectedCircle?.circleId
+                },
                 quickPostCanCancelSend = quickSendJob?.isActive == true && quickVideo != null,
                 quickPostMaxChars = quickMaxChars,
                 quickPostSending = quickSending
@@ -629,7 +636,8 @@ fun CirclesFeedHost(meshReady: Boolean) {
                     }
                 }
             },
-            onFixRadio = { NearbyRadio.onFix?.invoke() }
+            onFixRadio = { NearbyRadio.onFix?.invoke() },
+            onOpenPlay = { ShellNavigator.openPlay(circleId = selectedCircle?.circleId) }
         )
         )
         playingVideo?.let { (url, poster) ->

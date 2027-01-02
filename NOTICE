@@ -1,5 +1,5 @@
 Kyrn
-Copyright (c) 2026 Kyrn Contributors
+Copyright (c) 2026-2027 Kyrn Contributors
 Licensed under the Mozilla Public License, Version 2.0 (MPL-2.0).
 
 Source code is available at:
@@ -14,6 +14,7 @@ Third-Party Components
    License: MIT OR Apache-2.0
    Covers: Embedded Tor native library (libkyrn_arti.so), built from tools/kyrn-arti
    pinning crates.io arti-client 0.49.0 (Arti 2.9.0).
+   Full third-party Rust crate inventory and license texts: LICENSES/rust-third-party.txt.
 
 2. Fonts: Inter and Geist Mono
    - Inter
@@ -47,5 +48,6 @@ Open-Source Libraries
 - secp256k1-kmp (ACINQ, Apache-2.0) wrapping Bitcoin Core libsecp256k1 (MIT)
 - ZXing core (Apache-2.0)
 - Bouncy Castle bcprov-jdk18on (MIT-style Bouncy Castle License)
+- nostr-tools NIP-44 v2 test vectors (Unlicense, test suite only)
 
 The full license texts are in LICENSE.md and the LICENSES/ folder.

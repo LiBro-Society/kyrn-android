@@ -21,7 +21,8 @@ enum class Overlay {
     CHAT,
     REQUESTS,
     NEW_CIRCLE,
-    CIRCLE_THREAD
+    CIRCLE_THREAD,
+    PLAY
 }
 
 data class SendPrefill(
@@ -50,7 +51,9 @@ data class NavSnapshot(
     val sendPrefill: SendPrefill? = null,
     val circleId: String? = null,
     val circlePostId: String? = null,
-    val composeInitialText: String? = null
+    val composeInitialText: String? = null,
+    val playPeerPubkey: String? = null,
+    val playCircleId: String? = null
 )
 
 object ShellNavigator {
@@ -96,6 +99,12 @@ object ShellNavigator {
     var circlePostId by mutableStateOf<String?>(null)
         private set
 
+    var playPeerPubkey by mutableStateOf<String?>(null)
+        private set
+
+    var playCircleId by mutableStateOf<String?>(null)
+        private set
+
     private val backStack = mutableStateListOf<NavSnapshot>()
 
     val canGoBack: Boolean
@@ -120,10 +129,12 @@ object ShellNavigator {
     fun closeWelcome() {
         welcomeForced = false
         welcomeStep = WelcomeStep.INTRO
+        playPeerPubkey = null
+        playCircleId = null
     }
 
     private fun currentSnapshot() = NavSnapshot(
-        tab, overlay, viewerKey, threadPostId, replyToPostId, chatAlias, sendPrefill, circleId, circlePostId, composeInitialText
+        tab, overlay, viewerKey, threadPostId, replyToPostId, chatAlias, sendPrefill, circleId, circlePostId, composeInitialText, playPeerPubkey, playCircleId
     )
 
     private fun pushCurrentState() {
@@ -145,6 +156,8 @@ object ShellNavigator {
         circleId = s.circleId
         circlePostId = s.circlePostId
         composeInitialText = s.composeInitialText
+        playPeerPubkey = s.playPeerPubkey
+        playCircleId = s.playCircleId
     }
 
     fun select(t: Tab) {
@@ -157,6 +170,8 @@ object ShellNavigator {
             composeInitialText = null
             circleId = null
             circlePostId = null
+            playPeerPubkey = null
+            playCircleId = null
             tab = Tab.HOME
             return
         }
@@ -168,6 +183,8 @@ object ShellNavigator {
         composeInitialText = null
         circleId = null
         circlePostId = null
+        playPeerPubkey = null
+        playCircleId = null
         tab = t
     }
 
@@ -236,6 +253,17 @@ object ShellNavigator {
         overlay = Overlay.CIRCLE_THREAD
     }
 
+    fun openPlay(peerPubkey: String? = null, circleId: String? = null) {
+        drawerOpen = false
+        val normPeer = peerPubkey?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        val normCircle = circleId?.trim()?.takeIf { it.isNotEmpty() }
+        if (overlay == Overlay.PLAY && playPeerPubkey == normPeer && playCircleId == normCircle) return
+        pushCurrentState()
+        playPeerPubkey = normPeer
+        playCircleId = normCircle
+        overlay = Overlay.PLAY
+    }
+
     fun closeOverlay() {
         if (backStack.isNotEmpty()) {
             val prev = backStack.removeAt(backStack.lastIndex)
@@ -246,6 +274,8 @@ object ShellNavigator {
             composeInitialText = null
             circleId = null
             circlePostId = null
+            playPeerPubkey = null
+            playCircleId = null
             overlay = null
         }
     }
@@ -276,6 +306,8 @@ object ShellNavigator {
                 composeInitialText = null
                 circleId = null
                 circlePostId = null
+                playPeerPubkey = null
+                playCircleId = null
                 overlay = null
             }
             return true
@@ -318,6 +350,8 @@ object ShellNavigator {
         sendPrefill = null
         circleId = null
         circlePostId = null
+        playPeerPubkey = null
+        playCircleId = null
         tab = Tab.HOME
     }
 }

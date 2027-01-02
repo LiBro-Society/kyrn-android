@@ -498,7 +498,11 @@ fun HomeHost(
                 refreshing = refreshing,
                 loadingMore = loadingMore,
                 canLoadMore = canLoadMore,
-                circlesUnreadCount = circlesUnread
+                circlesUnreadCount = circlesUnread,
+                playInviteCount = app.kyrn.play.core.PlayService.pendingIncomingInvites(
+                    app.kyrn.play.core.PlayService.sessions.collectAsState().value,
+                    me
+                ).size
             ),
             on = HomeActions(
                 onOpenMenu = { ShellNavigator.drawerOpen = true },
@@ -506,6 +510,7 @@ fun HomeHost(
                     if (onTabChange != null) onTabChange(next) else localTab = next
                 },
                 onNetworkNote = { ShellNavigator.select(Tab.NEARBY) },
+                onOpenPlay = { ShellNavigator.openPlay() },
                 onRefresh = { refresh() },
                 onShowNewPosts = {
                     shown = live

@@ -793,4 +793,68 @@ class CircleProtocolTest {
         assertTrue(dispatched.isEmpty())
         assertFalse(CircleService.messagesByCircle.value[circle.circleId].orEmpty().any { it.content == "after" })
     }
+
+    @Test
+    fun offlineTargetedCircleDeliveryQueuesAllMembersBeforeBleHandshake() {
+        val alice = NostrIdentity.generate()
+        val bob = NostrIdentity.generate()
+        val carol = NostrIdentity.generate()
+
+        val groupMsg = Nip17Cipher.createGroupPrivateMessage(
+            content = "Cold-start offline Circle note",
+            recipientPubkeys = listOf(bob.publicKeyHex, carol.publicKeyHex),
+            senderSigner = alice.eventSigner(),
+            subject = "Camp Crew",
+            wrapKeys = { WrapKey.Classic }
+        )
+
+        val delivered = mutableListOf<String>()
+        val sentCount = CircleService.deliverToVerifiedNearbyPeers(
+            ownerPubkeyHex = alice.publicKeyHex,
+            giftWraps = groupMsg.giftWraps,
+            nearbyPeersProvider = { emptyList() },
+            requireNearbyMatch = false,
+            enqueueWrap = { peerPub, _ ->
+                delivered += peerPub.lowercase()
+                true
+            }
+        )
+
+        assertEquals(2, sentCount)
+        assertEquals(
+            setOf(bob.publicKeyHex.lowercase(), carol.publicKeyHex.lowercase()),
+            delivered.toSet()
+        )
+        assertFalse(alice.publicKeyHex.lowercase() in delivered)
+    }
+
+    @Test
+    fun enqueueGiftWrapForPeerDerivesDeterministicTargetPeerIdWhenNotYetConnected() {
+        val alice = NostrIdentity.generate()
+        val bob = NostrIdentity.generate()
+        val wraps = Nip17Cipher.createPrivateMessage(
+            content = "Cold-start offline DM",
+            recipientPubkey = bob.publicKeyHex,
+            senderSigner = alice.eventSigner(),
+            wrapKeys = { WrapKey.Classic }
+        )
+        val bobWrap = wraps.first { ev ->
+            ev.tags.any { it.size >= 2 && it[0] == "p" && it[1].equals(bob.publicKeyHex, ignoreCase = true) }
+        }
+
+        val captured = mutableListOf<app.kyrn.link.sync.StoredEnvelope>()
+        val gw = GatewayService(clockMs = { 1_700_000_000_000L })
+        gw.verifiedNearbyAccountPeers = { emptyList() }
+        gw.enqueueEnvelope = { env ->
+            captured += env
+            true
+        }
+
+        assertFalse(gw.enqueueGiftWrapForPeer(bob.publicKeyHex, bobWrap, requireNearbyMatch = true))
+        assertTrue(captured.isEmpty())
+
+        assertTrue(gw.enqueueGiftWrapForPeer(bob.publicKeyHex, bobWrap, requireNearbyMatch = false))
+        assertEquals(1, captured.size)
+        assertEquals(bob.publicKeyHex.lowercase().take(16), captured.single().targetPeerId)
+    }
 }

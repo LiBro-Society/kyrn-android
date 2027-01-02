@@ -946,6 +946,17 @@ fun ChatHost(vm: AppCoordinator, alias: String) {
     Box(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
             androidx.compose.runtime.key(ownPubkey) {
+                val playSessions by app.kyrn.play.core.PlayService.sessions.collectAsState()
+                val chatPlayInviteCount = remember(playSessions, ownPubkey, account, isRequest) {
+                    if (account != null && !isRequest) {
+                        app.kyrn.play.core.PlayService.pendingIncomingInvites(playSessions, ownPubkey).count {
+                            it.transport == app.kyrn.play.core.GameTransport.DIRECT_MESSAGE &&
+                                it.channelId.equals(account, ignoreCase = true)
+                        }
+                    } else {
+                        0
+                    }
+                }
                 ChatScreen(
                     state = ChatUiState(
                         name = name,
@@ -960,6 +971,8 @@ fun ChatHost(vm: AppCoordinator, alias: String) {
                         headerEnabled = account != null,
                         coinVisible = account == null || chatPayAllowed,
                         canReceive = canReceive,
+                        playVisible = account != null && !isRequest && canReceive,
+                        playInviteCount = chatPlayInviteCount,
                         photoEnabled = isChatPhotoEnabled(
                             online = online,
                             ownPubkeyPresent = ownPubkey.isNotEmpty(),
@@ -983,6 +996,7 @@ fun ChatHost(vm: AppCoordinator, alias: String) {
                         },
                         onFixRadio = { NearbyRadio.onFix?.invoke() },
                         onOpenProfile = { account?.let { openAuthor(it, null) } },
+                        onOpenPlay = { ShellNavigator.openPlay(peerPubkey = account) },
                         onCoin = {
                             val destPub = account ?: return@ChatActions
                             if (chatPayOptions.isEmpty()) return@ChatActions

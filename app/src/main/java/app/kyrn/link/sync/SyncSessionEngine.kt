@@ -29,6 +29,11 @@ interface SyncSessionCallbacks {
 
     fun onEnvelopeAccepted(accepted: EnvelopeValidationResult.Accepted) {}
 
+    fun onPlayEnvelopeAccepted(accepted: EnvelopeValidationResult.Accepted): Boolean {
+        onEnvelopeAccepted(accepted)
+        return true
+    }
+
     fun onControlReceived(control: ControlPayload) {}
 
     fun shouldMarkNoReGossip(accepted: EnvelopeValidationResult.Accepted): Boolean = false
@@ -65,6 +70,8 @@ class SyncSessionEngine(
         val nowSec = clockSec()
         val staging = queue.openStagingSession(nowSec)
         val pendingAcceptedDetails = LinkedHashMap<String, EnvelopeValidationResult.Accepted>()
+        val pendingPlayEnvelopes = LinkedHashMap<String, EnvelopeValidationResult.Accepted>()
+        val playDedupIds = HashSet<String>()
         val graceDispatchedTxIds = HashSet<String>()
 
         var receivedFrames = 0
@@ -101,6 +108,7 @@ class SyncSessionEngine(
                 abortedByViolation = true
                 staging.clear()
                 pendingAcceptedDetails.clear()
+                pendingPlayEnvelopes.clear()
                 channel.close()
                 throw LinkBurstLimitException("Sync burst budget exceeded")
             }
@@ -110,6 +118,7 @@ class SyncSessionEngine(
                 abortedByViolation = true
                 staging.clear()
                 pendingAcceptedDetails.clear()
+                pendingPlayEnvelopes.clear()
                 channel.close()
                 throw e
             }
@@ -117,6 +126,7 @@ class SyncSessionEngine(
                 abortedByViolation = true
                 staging.clear()
                 pendingAcceptedDetails.clear()
+                pendingPlayEnvelopes.clear()
                 channel.close()
                 throw LinkFrameException("Post-seq-0 HELLO frame rejected during sync")
             }
@@ -196,6 +206,17 @@ class SyncSessionEngine(
                                         throw LinkFrameException("Unsolicited 0x04 ENVELOPE frame not matching grace txId")
                                     }
                                 }
+                                if (result.detail is EnvelopeDetail.PlayEphemeral) {
+                                    val playEnv = result.envelope.withRouting(noReGossip = true)
+                                    val playId = playEnv.envIdHex
+                                    if (!playDedupIds.add(playId)) {
+                                    } else if (pendingPlayEnvelopes.size >= MAX_PLAY_ENVELOPES_PER_BURST) {
+                                        receivedRejected++
+                                    } else {
+                                        pendingPlayEnvelopes[playId] = result.copy(envelope = playEnv)
+                                    }
+                                    continue
+                                }
                                 val envelopeToStage = if (
                                     result.detail is EnvelopeDetail.KaspaHandoff ||
                                     callbacks.shouldMarkNoReGossip(result)
@@ -256,7 +277,9 @@ class SyncSessionEngine(
             for (hex in explicitSendIds) {
                 if (offered.size >= LinkFrameCodec.MAX_ID_COUNT) break
                 val env = queue.getEnvelopeByIdHex(hex, nowSec) ?: continue
-                if (env.noReGossip) continue
+                val isLocalPlay = env.envType == LinkEnvelope.ENV_PLAY_EPHEMERAL_05 &&
+                    queue.isLocalPlayEnvelope(env.envIdHex, nowSec)
+                if (env.noReGossip && !isLocalPlay) continue
                 if (env.targetPeerId != null && env.targetPeerId != normRemote) continue
                 if (offeredHex.add(env.envIdHex)) {
                     offered.add(env.envId)
@@ -431,6 +454,7 @@ class SyncSessionEngine(
             if (abortedByViolation) {
                 staging.clear()
                 pendingAcceptedDetails.clear()
+                pendingPlayEnvelopes.clear()
             } else {
                 flushResult = queue.flushSession(staging, clockSec())
             }
@@ -452,6 +476,33 @@ class SyncSessionEngine(
                 callbacks.onEnvelopeAccepted(accepted)
             }
         }
+        if (!abortedByViolation && flushResult?.stale != true && pendingPlayEnvelopes.isNotEmpty()) {
+            val orderedPlay = pendingPlayEnvelopes.values.sortedWith(
+                compareBy<EnvelopeValidationResult.Accepted>(
+                    { isPrivatePlayDetail(it.detail) },
+                    { (it.detail as? EnvelopeDetail.PlayEphemeral)?.envelope?.seq ?: Long.MAX_VALUE },
+                    { (it.detail as? EnvelopeDetail.PlayEphemeral)?.envelope?.op?.ordinal ?: Int.MAX_VALUE },
+                    { it.envelope.envIdHex }
+                )
+            )
+            val dedupEntries = HashMap<String, Long>(orderedPlay.size)
+            val nowPlaySec = clockSec()
+            for (accepted in orderedPlay) {
+                acceptedCount++
+                if (callbacks.onPlayEnvelopeAccepted(accepted)) {
+                    dedupEntries[accepted.envelope.envIdHex] = accepted.envelope.expiresAtSec
+                } else {
+                    queue.recordTransientPlayMiss(
+                        envIdHex = accepted.envelope.envIdHex,
+                        expiresAtSec = accepted.envelope.expiresAtSec,
+                        nowSec = nowPlaySec
+                    )
+                }
+            }
+            if (dedupEntries.isNotEmpty()) {
+                queue.recordReceivedPlayIds(dedupEntries, nowPlaySec)
+            }
+        }
 
         return SyncBurstSummary(
             receivedEnvelopesAccepted = acceptedCount,
@@ -465,6 +516,14 @@ class SyncSessionEngine(
             timedOut = timedOut,
             flushResult = flushResult
         )
+    }
+
+    private fun isPrivatePlayDetail(detail: EnvelopeDetail): Boolean {
+        val env = (detail as? EnvelopeDetail.PlayEphemeral)?.envelope ?: return false
+        if (env.op != app.kyrn.play.core.GameOp.MOVE) return false
+        val kind = env.payload["kind"] ?: return false
+        return (env.game == app.kyrn.play.core.GameKind.IMPOSTOR && kind == "role") ||
+            (env.game == app.kyrn.play.core.GameKind.WILD_8S && (kind == "hand_deal" || kind == "draw_cards"))
     }
 
     private fun isMatchingKaspaResult(env: StoredEnvelope, expectedTxIdHex: String): Boolean {
@@ -495,5 +554,6 @@ class SyncSessionEngine(
         const val BURST_TIMEOUT_MS = LinkCryptoConstants.BURST_TIMEOUT_MS
         const val KASPA_WAIT_GRACE_MS = 3_000L
         const val MAX_GRACE_WAIT_PER_BURST = 4
+        const val MAX_PLAY_ENVELOPES_PER_BURST = EnvelopeQueue.MAX_PLAY_RAM_ENVELOPES
     }
 }

@@ -75,7 +75,10 @@ fun NearbyHost(
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
             NearbySetupScreen(
                 state = NearbySetupUiState(),
-                on = NearbySetupActions(onTurnOn = { ShellNavigator.onNearbyOpened?.invoke() })
+                on = NearbySetupActions(
+                    onTurnOn = { ShellNavigator.onNearbyOpened?.invoke() },
+                    onOpenPlay = { ShellNavigator.openPlay() }
+                )
             )
         }
         return
@@ -144,7 +147,11 @@ fun NearbyHost(
                 people = people,
                 helpNearby = true,
                 radio = radio,
-                showBatteryHint = radio.isReady && !batteryUnrestricted && !batteryHintDismissed
+                showBatteryHint = radio.isReady && !batteryUnrestricted && !batteryHintDismissed,
+                playInviteCount = app.kyrn.play.core.PlayService.pendingIncomingInvites(
+                    app.kyrn.play.core.PlayService.sessions.collectAsState().value,
+                    me
+                ).count { it.transport == app.kyrn.play.core.GameTransport.NEARBY_BLE }
             ),
             on = NearbyActions(
                 onOpenPerson = { key ->
@@ -155,7 +162,8 @@ fun NearbyHost(
                 onDismissBatteryHint = {
                     batteryHintDismissed = true
                     NearbyBatteryHintPrefs.dismiss(context)
-                }
+                },
+                onOpenPlay = { ShellNavigator.openPlay() }
             ),
             listState = listState,
             headerTrailing = {

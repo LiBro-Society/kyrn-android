@@ -107,7 +107,13 @@ object CircleProtocol {
         val senderPubkey = rumor.pubkey.trim().lowercase()
         if (!HEX64.matches(senderPubkey)) return null
 
-        if (rumor.tags.any { it.isNotEmpty() && it[0].equals("kaspa_txid", ignoreCase = true) }) {
+        if (rumor.tags.any {
+                it.isNotEmpty() && (
+                    it[0].equals("kaspa_txid", ignoreCase = true) ||
+                        it[0].equals("kyrn_game", ignoreCase = true)
+                    )
+            }
+        ) {
             return null
         }
 

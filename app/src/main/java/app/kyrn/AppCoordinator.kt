@@ -427,6 +427,7 @@ class AppCoordinator(application: Application) : AndroidViewModel(application) {
                 val blockedPeersCleared = runCatching { BlockedPeerStore.clearAll(appContext) }.getOrDefault(false)
                 val inboxCleared = runCatching { InboxPrefs.wipe(appContext) }.getOrDefault(false)
                 val swapTradesCleared = runCatching { app.kyrn.swap.SwapTradeStore.wipe(appContext) }.getOrDefault(false)
+                val playSessionsCleared = runCatching { app.kyrn.play.core.PlayService.wipe(appContext) }.getOrDefault(false)
                 val starterPacksCleared = runCatching { app.kyrn.feed.StarterPacks.clearCache(appContext) }.getOrDefault(false)
                 val webViewWiped = runCatching { app.kyrn.feed.media.YouTubePlayerCleanup.wipeAll(appContext) }.getOrDefault(false)
                 val peerAvailCleared = runCatching {
@@ -462,6 +463,7 @@ class AppCoordinator(application: Application) : AndroidViewModel(application) {
                     blockedPeersCleared &&
                     inboxCleared &&
                     swapTradesCleared &&
+                    playSessionsCleared &&
                     starterPacksCleared &&
                     webViewWiped &&
                     peerAvailCleared

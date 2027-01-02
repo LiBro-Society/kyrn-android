@@ -205,7 +205,8 @@ data class SideMenuState(
     val followersText: String? = null,
     val balanceText: String?,
     val backupPending: Boolean,
-    val avatarUrl: String? = null
+    val avatarUrl: String? = null,
+    val playInviteCount: Int = 0
 )
 
 @Composable
@@ -215,6 +216,7 @@ fun BoxScope.SideMenu(
     onClose: () -> Unit,
     onProfile: () -> Unit,
     onWallet: () -> Unit,
+    onPlay: () -> Unit = {},
     onBackup: () -> Unit,
     onSettings: () -> Unit,
     onFollowing: () -> Unit = {},
@@ -348,6 +350,28 @@ fun BoxScope.SideMenu(
                                 style = AppTheme.type.smallMedium,
                                 color = c.muted
                             )
+                        }
+                    }
+                )
+                MenuRow(
+                    AppIcons.Play,
+                    stringResource(R.string.play_title),
+                    onPlay,
+                    trailing = {
+                        if (state.playInviteCount > 0) {
+                            Box(
+                                Modifier
+                                    .clip(CircleShape)
+                                    .background(c.accent)
+                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (state.playInviteCount > 9) "9+" else state.playInviteCount.toString(),
+                                    style = AppTheme.type.micro,
+                                    color = c.onAccent
+                                )
+                            }
                         }
                     }
                 )

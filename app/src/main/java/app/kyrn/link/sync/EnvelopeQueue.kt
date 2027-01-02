@@ -171,6 +171,11 @@ class EnvelopeQueue(
     private var helper: QueueDbHelper? = null
     private var generation = 0L
 
+    private val playRamBuffer = LinkedHashMap<String, StoredEnvelope>()
+    private val playLocalOriginIds = HashSet<String>()
+    private val receivedPlayDedup = LinkedHashMap<String, Long>()
+    private val playTransientMisses = LinkedHashMap<String, Pair<Int, Long>>()
+
     @Volatile
     private var corrupt = false
 
@@ -364,6 +369,35 @@ class EnvelopeQueue(
         nowSec: Long = clockSec(),
         isLocal: Boolean = true
     ): EnqueueOutcome {
+        if (envelope.envType == LinkEnvelope.ENV_PLAY_EPHEMERAL_05) {
+            val playOutcome = synchronized(lock) {
+                prunePlayRamLocked(nowSec)
+                if (envelope.expiresAtSec <= nowSec ||
+                    envelope.bodySize !in 1..LinkEnvelope.MAX_PLAY_EPHEMERAL_BODY_BYTES
+                ) {
+                    return@synchronized EnqueueOutcome.REJECTED
+                }
+                val idHex = envelope.envIdHex
+                if (playRamBuffer.containsKey(idHex)) {
+                    if (isLocal) playLocalOriginIds.add(idHex)
+                    return@synchronized EnqueueOutcome.ALREADY_PRESENT
+                }
+                while (playRamBuffer.size >= MAX_PLAY_RAM_ENVELOPES) {
+                    val oldestKey = playRamBuffer.keys.firstOrNull() ?: break
+                    playRamBuffer.remove(oldestKey)
+                    playLocalOriginIds.remove(oldestKey)
+                }
+                playRamBuffer[idHex] = envelope.withRouting(noReGossip = true)
+                if (isLocal) {
+                    playLocalOriginIds.add(idHex)
+                }
+                EnqueueOutcome.INSERTED
+            }
+            if (isLocal && playOutcome == EnqueueOutcome.INSERTED) {
+                onHighPriorityEnqueued?.invoke()
+            }
+            return playOutcome
+        }
         val outcome = synchronized(lock) {
             if (corrupt || envelope.expiresAtSec <= nowSec) return@synchronized EnqueueOutcome.REJECTED
             try {
@@ -403,55 +437,108 @@ class EnvelopeQueue(
         nowSec: Long = clockSec(),
         remotePeerId: String? = null
     ): List<ByteArray> = synchronized(lock) {
-        if (corrupt || limit <= 0 || !hasExistingDbLocked()) return emptyList()
+        if (limit <= 0) return emptyList()
         val capped = minOf(limit, LinkFrameCodec.MAX_ID_COUNT)
         val normPeer = remotePeerId?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
-        val targetClause = if (normPeer != null) {
-            "(target_peer_id IS NULL OR target_peer_id = ?)"
-        } else {
-            "target_peer_id IS NULL"
+        val out = ArrayList<ByteArray>(capped)
+        val seenHex = HashSet<String>(capped * 2)
+
+        prunePlayRamLocked(nowSec)
+        val playCap = minOf(HAVE_MAX_PLAY, capped)
+        val playOffers = ArrayList<StoredEnvelope>(playCap)
+        if (playLocalOriginIds.isNotEmpty() && playCap > 0) {
+            val entries = playRamBuffer.entries.toList()
+            for (i in entries.lastIndex downTo 0) {
+                if (playOffers.size >= playCap) break
+                val (hex, env) = entries[i]
+                if (hex !in playLocalOriginIds) continue
+                val target = env.targetPeerId?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+                if (target != null && target != normPeer) continue
+                playOffers.add(env)
+            }
+            playOffers.reverse()
         }
-        try {
-            val db = openDbLocked()
-            val out = ArrayList<ByteArray>(capped)
-            val seenHex = HashSet<String>(capped * 2)
 
-            fun appendFromCursor(query: String, args: Array<String>) {
-                if (out.size >= capped) return
-                db.rawQuery(query, args).use { c ->
-                    while (c.moveToNext() && out.size < capped) {
-                        val hex = c.getString(0)
-                        if (!seenHex.add(hex)) continue
-                        val bytes = hexToBytes32(hex) ?: continue
-                        out.add(bytes)
+        val dbBudget = (capped - playOffers.size).coerceAtLeast(0)
+        if (!corrupt && hasExistingDbLocked() && dbBudget > 0) {
+            val targetClause = if (normPeer != null) {
+                "(target_peer_id IS NULL OR target_peer_id = ?)"
+            } else {
+                "target_peer_id IS NULL"
+            }
+            try {
+                val db = openDbLocked()
+
+                fun appendFromCursor(query: String, args: Array<String>, maxSize: Int) {
+                    if (out.size >= maxSize) return
+                    db.rawQuery(query, args).use { c ->
+                        while (c.moveToNext() && out.size < maxSize) {
+                            val hex = c.getString(0)
+                            if (!seenHex.add(hex)) continue
+                            val bytes = hexToBytes32(hex) ?: continue
+                            out.add(bytes)
+                        }
                     }
                 }
-            }
 
-            if (capped >= 3) {
-                val tier0Quota = minOf(HAVE_MIN_TIER0, capped / 4).coerceAtLeast(1)
-                val tier1Quota = minOf(HAVE_MIN_TIER1, (capped * 3) / 8).coerceAtLeast(1)
-                val tier2Quota = (capped - tier0Quota - tier1Quota).coerceAtLeast(1)
-                val tierQuotas = arrayOf(
-                    EnvelopePriority.TIER_0.tier to tier0Quota,
-                    EnvelopePriority.TIER_1.tier to tier1Quota,
-                    EnvelopePriority.TIER_2.tier to tier2Quota
-                )
-                val tierQuery =
-                    "SELECT env_id FROM $TABLE_NAME WHERE expires_at_sec > ? AND no_regossip = 0 " +
-                        "AND priority = ? AND $targetClause " +
-                        "ORDER BY received_seq DESC LIMIT ?"
-                for ((tier, quota) in tierQuotas) {
-                    val args = if (normPeer != null) {
-                        arrayOf(nowSec.toString(), tier.toString(), normPeer, quota.toString())
+                if (dbBudget >= 3) {
+                    val tier0Quota = minOf(HAVE_MIN_TIER0, dbBudget / 4).coerceAtLeast(1)
+                    val tier1Quota = minOf(HAVE_MIN_TIER1, (dbBudget * 3) / 8).coerceAtLeast(1)
+                    val tier2Quota = (dbBudget - tier0Quota - tier1Quota).coerceAtLeast(1)
+                    val tierQuotas = arrayOf(
+                        EnvelopePriority.TIER_0.tier to tier0Quota,
+                        EnvelopePriority.TIER_1.tier to tier1Quota,
+                        EnvelopePriority.TIER_2.tier to tier2Quota
+                    )
+                    val tierQuery =
+                        "SELECT env_id FROM $TABLE_NAME WHERE expires_at_sec > ? AND no_regossip = 0 " +
+                            "AND priority = ? AND $targetClause " +
+                            "ORDER BY received_seq DESC LIMIT ?"
+                    for ((tier, quota) in tierQuotas) {
+                        val args = if (normPeer != null) {
+                            arrayOf(nowSec.toString(), tier.toString(), normPeer, quota.toString())
+                        } else {
+                            arrayOf(nowSec.toString(), tier.toString(), quota.toString())
+                        }
+                        appendFromCursor(tierQuery, args, dbBudget)
+                    }
+                }
+
+                if (out.size < dbBudget) {
+                    val backfillQuery =
+                        "SELECT env_id FROM $TABLE_NAME WHERE expires_at_sec > ? AND no_regossip = 0 " +
+                            "AND $targetClause " +
+                            "ORDER BY priority ASC, received_seq DESC LIMIT ?"
+                    val backfillArgs = if (normPeer != null) {
+                        arrayOf(nowSec.toString(), normPeer, dbBudget.toString())
                     } else {
-                        arrayOf(nowSec.toString(), tier.toString(), quota.toString())
+                        arrayOf(nowSec.toString(), dbBudget.toString())
                     }
-                    appendFromCursor(tierQuery, args)
+                    appendFromCursor(backfillQuery, backfillArgs, dbBudget)
                 }
+            } catch (e: SQLiteDatabaseCorruptException) {
+                corrupt = true
+                return emptyList()
+            } catch (_: Exception) {
+                return emptyList()
             }
+        }
 
-            if (out.size < capped) {
+        for (env in playOffers) {
+            if (out.size >= capped) break
+            if (seenHex.add(env.envIdHex)) {
+                out.add(env.envId)
+            }
+        }
+
+        if (out.size < capped && !corrupt && hasExistingDbLocked()) {
+            val targetClause = if (normPeer != null) {
+                "(target_peer_id IS NULL OR target_peer_id = ?)"
+            } else {
+                "target_peer_id IS NULL"
+            }
+            try {
+                val db = openDbLocked()
                 val backfillQuery =
                     "SELECT env_id FROM $TABLE_NAME WHERE expires_at_sec > ? AND no_regossip = 0 " +
                         "AND $targetClause " +
@@ -461,15 +548,21 @@ class EnvelopeQueue(
                 } else {
                     arrayOf(nowSec.toString(), capped.toString())
                 }
-                appendFromCursor(backfillQuery, backfillArgs)
+                db.rawQuery(backfillQuery, backfillArgs).use { c ->
+                    while (c.moveToNext() && out.size < capped) {
+                        val hex = c.getString(0)
+                        if (!seenHex.add(hex)) continue
+                        val bytes = hexToBytes32(hex) ?: continue
+                        out.add(bytes)
+                    }
+                }
+            } catch (e: SQLiteDatabaseCorruptException) {
+                corrupt = true
+            } catch (_: Exception) {
             }
-            out
-        } catch (e: SQLiteDatabaseCorruptException) {
-            corrupt = true
-            emptyList()
-        } catch (_: Exception) {
-            emptyList()
         }
+
+        out
     }
 
     fun getEnvelopeById(envId: ByteArray, nowSec: Long = clockSec()): StoredEnvelope? {
@@ -478,7 +571,11 @@ class EnvelopeQueue(
     }
 
     fun getEnvelopeByIdHex(envIdHex: String, nowSec: Long = clockSec()): StoredEnvelope? = synchronized(lock) {
-        if (corrupt || envIdHex.length != LinkEnvelope.ENV_ID_BYTES * 2 || !hasExistingDbLocked()) return null
+        if (envIdHex.length != LinkEnvelope.ENV_ID_BYTES * 2) return null
+        val normHex = envIdHex.lowercase()
+        prunePlayRamLocked(nowSec)
+        playRamBuffer[normHex]?.let { return it }
+        if (corrupt || !hasExistingDbLocked()) return null
         try {
             val db = openDbLocked()
             db.rawQuery(
@@ -557,15 +654,31 @@ class EnvelopeQueue(
         }
 
     fun deleteByIdHex(envIdHex: String): Boolean = synchronized(lock) {
-        if (corrupt || envIdHex.length != LinkEnvelope.ENV_ID_BYTES * 2 || !hasExistingDbLocked()) return false
+        if (envIdHex.length != LinkEnvelope.ENV_ID_BYTES * 2) return false
+        val normHex = envIdHex.lowercase()
+        val removedRam = playRamBuffer.remove(normHex) != null
+        playLocalOriginIds.remove(normHex)
+        if (removedRam) return true
+        if (corrupt || !hasExistingDbLocked()) return false
         try {
-            openDbLocked().delete(TABLE_NAME, "env_id = ?", arrayOf(envIdHex.lowercase())) > 0
+            openDbLocked().delete(TABLE_NAME, "env_id = ?", arrayOf(normHex)) > 0
         } catch (e: SQLiteDatabaseCorruptException) {
             corrupt = true
             false
         } catch (_: Exception) {
             false
         }
+    }
+
+    fun isLocalPlayEnvelope(envIdHex: String, nowSec: Long = clockSec()): Boolean = synchronized(lock) {
+        prunePlayRamLocked(nowSec)
+        val normHex = envIdHex.lowercase()
+        normHex in playLocalOriginIds && playRamBuffer.containsKey(normHex)
+    }
+
+    fun playRamCount(nowSec: Long = clockSec()): Int = synchronized(lock) {
+        prunePlayRamLocked(nowSec)
+        playRamBuffer.size
     }
 
     fun markNoReGossip(envIdHex: String): Boolean = synchronized(lock) {
@@ -581,14 +694,63 @@ class EnvelopeQueue(
         }
     }
 
+    fun recordReceivedPlayIds(entries: Map<String, Long>, nowSec: Long = clockSec()) = synchronized(lock) {
+        prunePlayDedupLocked(nowSec)
+        for ((rawId, expiresAtSec) in entries) {
+            if (rawId.length != LinkEnvelope.ENV_ID_BYTES * 2 || expiresAtSec <= nowSec) continue
+            val normId = rawId.lowercase()
+            playTransientMisses.remove(normId)
+            receivedPlayDedup.remove(normId)
+            receivedPlayDedup[normId] = expiresAtSec
+        }
+        while (receivedPlayDedup.size > MAX_PLAY_DEDUP_IDS) {
+            val oldest = receivedPlayDedup.keys.firstOrNull() ?: break
+            receivedPlayDedup.remove(oldest)
+        }
+    }
+
+    fun recordTransientPlayMiss(
+        envIdHex: String,
+        expiresAtSec: Long,
+        nowSec: Long = clockSec()
+    ) = synchronized(lock) {
+        if (envIdHex.length != LinkEnvelope.ENV_ID_BYTES * 2 || expiresAtSec <= nowSec) return@synchronized
+        prunePlayDedupLocked(nowSec)
+        val normId = envIdHex.lowercase()
+        val prev = playTransientMisses[normId]?.first ?: 0
+        val next = prev + 1
+        if (next >= MAX_PLAY_TRANSIENT_RETRIES) {
+            playTransientMisses.remove(normId)
+            receivedPlayDedup.remove(normId)
+            receivedPlayDedup[normId] = expiresAtSec
+            while (receivedPlayDedup.size > MAX_PLAY_DEDUP_IDS) {
+                val oldest = receivedPlayDedup.keys.firstOrNull() ?: break
+                receivedPlayDedup.remove(oldest)
+            }
+        } else {
+            playTransientMisses.remove(normId)
+            playTransientMisses[normId] = next to expiresAtSec
+            while (playTransientMisses.size > MAX_PLAY_DEDUP_IDS) {
+                val oldest = playTransientMisses.keys.firstOrNull() ?: break
+                playTransientMisses.remove(oldest)
+            }
+        }
+    }
+
     fun containsId(envId: ByteArray, nowSec: Long = clockSec()): Boolean {
         if (envId.size != LinkEnvelope.ENV_ID_BYTES) return false
         return synchronized(lock) {
+            val idHex = envId.toHexString()
+            prunePlayRamLocked(nowSec)
+            prunePlayDedupLocked(nowSec)
+            if (playRamBuffer.containsKey(idHex) || receivedPlayDedup.containsKey(idHex)) {
+                return@synchronized true
+            }
             if (corrupt || !hasExistingDbLocked()) return@synchronized false
             try {
                 openDbLocked().rawQuery(
                     "SELECT 1 FROM $TABLE_NAME WHERE env_id = ? AND expires_at_sec > ? LIMIT 1",
-                    arrayOf(envId.toHexString(), nowSec.toString())
+                    arrayOf(idHex, nowSec.toString())
                 ).use { it.moveToFirst() }
             } catch (e: SQLiteDatabaseCorruptException) {
                 corrupt = true
@@ -631,6 +793,10 @@ class EnvelopeQueue(
 
     fun wipe(): Boolean = synchronized(lock) {
         generation++
+        playRamBuffer.clear()
+        playLocalOriginIds.clear()
+        receivedPlayDedup.clear()
+        playTransientMisses.clear()
         val dbPath = try {
             appContext.getDatabasePath(dbName)
         } catch (_: Exception) {
@@ -697,6 +863,29 @@ class EnvelopeQueue(
             throw SQLiteDatabaseCorruptException("kyrn_envelope_queue database is marked corrupt")
         }
         return db
+    }
+
+    private fun prunePlayRamLocked(nowSec: Long) {
+        if (playRamBuffer.isEmpty()) return
+        val iter = playRamBuffer.entries.iterator()
+        while (iter.hasNext()) {
+            val (key, env) = iter.next()
+            if (env.expiresAtSec <= nowSec) {
+                iter.remove()
+                playLocalOriginIds.remove(key)
+            }
+        }
+    }
+
+    private fun prunePlayDedupLocked(nowSec: Long) {
+        if (receivedPlayDedup.isEmpty()) return
+        val iter = receivedPlayDedup.entries.iterator()
+        while (iter.hasNext()) {
+            val (_, expiresAt) = iter.next()
+            if (expiresAt <= nowSec) {
+                iter.remove()
+            }
+        }
     }
 
     private fun pruneExpiredLocked(db: SQLiteDatabase, nowSec: Long) {
@@ -966,8 +1155,12 @@ class EnvelopeQueue(
         const val MAX_NOREGOSSIP_POSTS = 64
         const val HAVE_MIN_TIER0 = 16
         const val HAVE_MIN_TIER1 = 24
+        const val HAVE_MAX_PLAY = 8
+        const val MAX_PLAY_DEDUP_IDS = 256
+        const val MAX_PLAY_TRANSIENT_RETRIES = 3
         const val MAX_PQ_PREKEYS_PER_PEER = 8
         const val MAX_KASPA_PER_PEER = 4
+        const val MAX_PLAY_RAM_ENVELOPES = 64
 
         private const val TABLE_NAME = "envelopes"
         private const val META_TABLE = "queue_meta"

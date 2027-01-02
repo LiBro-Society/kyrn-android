@@ -132,7 +132,8 @@ data class CirclesFeedUiState(
     val quickPostCanCancelSend: Boolean = false,
     val quickPostMaxChars: Int = CircleProtocol.MAX_CONTENT_CHARS,
     val quickPostSending: Boolean = false,
-    val offlineRadioState: NearbyRadioState = NearbyRadioState.READY
+    val offlineRadioState: NearbyRadioState = NearbyRadioState.READY,
+    val playInviteCount: Int = 0
 )
 
 data class CirclesFeedActions(
@@ -156,7 +157,8 @@ data class CirclesFeedActions(
     val onToggleMuted: (circleId: String, muted: Boolean) -> Unit = { _, _ -> },
     val onLeaveCircle: (circleId: String) -> Unit = {},
     val onDeletePost: (postId: String) -> Unit = {},
-    val onFixRadio: () -> Unit = {}
+    val onFixRadio: () -> Unit = {},
+    val onOpenPlay: () -> Unit = {}
 )
 
 @Composable
@@ -211,6 +213,8 @@ fun CirclesFeedView(
                 CircleE2eBar(
                     memberCount = state.selectedMemberCount,
                     muted = state.selectedMuted,
+                    playInviteCount = state.playInviteCount,
+                    onOpenPlay = on.onOpenPlay,
                     onOpenInfo = { showInfoSheet = true }
                 )
 
@@ -601,6 +605,8 @@ private fun CircleChipsRow(
 private fun CircleE2eBar(
     memberCount: Int,
     muted: Boolean,
+    playInviteCount: Int = 0,
+    onOpenPlay: () -> Unit,
     onOpenInfo: () -> Unit
 ) {
     val c = AppTheme.colors
@@ -627,19 +633,55 @@ private fun CircleE2eBar(
                 overflow = TextOverflow.Ellipsis
             )
         }
-        Box(
-            Modifier
-                .heightIn(min = 48.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .clickable(role = Role.Button, onClick = onOpenInfo)
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            contentAlignment = Alignment.Center
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Text(
-                text = stringResource(R.string.p5_circles_info),
-                style = AppTheme.type.captionSemi,
-                color = c.accent
-            )
+            Row(
+                Modifier
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(role = Role.Button, onClick = onOpenPlay)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                AppIcon(AppIcons.Play, tint = c.accent, size = 14.dp)
+                Text(
+                    text = stringResource(R.string.play_title),
+                    style = AppTheme.type.captionSemi,
+                    color = c.accent
+                )
+                if (playInviteCount > 0) {
+                    Box(
+                        Modifier
+                            .clip(CircleShape)
+                            .background(c.accent)
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (playInviteCount > 9) "9+" else playInviteCount.toString(),
+                            style = AppTheme.type.micro,
+                            color = c.onAccent
+                        )
+                    }
+                }
+            }
+            Box(
+                Modifier
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(role = Role.Button, onClick = onOpenInfo)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = stringResource(R.string.p5_circles_info),
+                    style = AppTheme.type.captionSemi,
+                    color = c.accent
+                )
+            }
         }
     }
 }

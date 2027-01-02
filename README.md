@@ -29,17 +29,22 @@ Kyrn is a free, open-source social app for Android. Open it and start using your
 ### Works even with no signal
 - Stay connected at concerts, on flights, or during outages using direct Bluetooth with nearby Kyrn phones.
 - Message friends, share posts on a nearby feed, and use a 7-day local board without cell service or Wi-Fi.
-- Nearby phones that have internet can pass encrypted messages, posts, and payments along automatically. A relaying phone cannot read your messages or alter a payment.
+- Nearby phones that have internet can pass encrypted messages, posts, and payments along automatically. A relaying phone cannot read your messages or change a signed payment.
+
+### Built-in offline and Circle games (Kyrn Play)
+- Play four ad-free games right inside Kyrn: **Impostor** (4-10 players), **8-Ball** (1v1), **Wild 8s** (2-6 players), and **Ludo** (2-4 players), plus offline **vs. Bot** practice for 8-Ball, Wild 8s, and Ludo.
+- Play in the same room over offline Bluetooth with no internet, or across private DMs and Circles.
+- Game lobbies, moves, and scores stay inside Play, Nearby Bluetooth, DMs, and private Circles. Nothing is published to public Nostr feeds.
 
 ### 1-tap tips and direct payments
 - Tip posts or pay friends straight from your phone in USDC or ETH on Base, or KAS on Kaspa. Kyrn takes no cut and no bank sits in between; only the normal network fee applies.
 - Fund your Base address (USDC or ETH) from other coins (such as BTC, SOL, USDC on Solana, ETH on Ethereum, ZEC, or DOGE) directly from the Base Receive screen using deposit quotes from NEAR Intents. You send from another wallet, and Kyrn never holds the funds.
-- Your keys stay on your device. One 24-word recovery phrase backs up both wallets, and you can export a password-encrypted backup file for your account and wallet anytime.
+- Your keys stay on your device. One 24-word recovery phrase backs up both wallets (not your Nostr account), and you can export a password-encrypted backup file for your account and wallet anytime.
 - Offline Kaspa payments travel over Bluetooth to a nearby online Kyrn phone to be sent to the network. Your spendable balance updates once your own phone reconnects and confirms the payment.
 
 ### Private by default
-- Direct messages and Circles between Kyrn users, and nearby Bluetooth connections, use end-to-end post-quantum encryption. Messages to people on other Nostr clients use standard NIP-17 (NIP-44 v2) encryption. See [SECURITY.md](SECURITY.md) for cryptographic details.
-- Optional built-in Tor mode (off by default) is available in Settings if you want all online traffic routed strictly through Tor, without ever falling back to a regular connection. Local Bluetooth sync always stays local.
+- Direct messages and Circles between Kyrn users use end-to-end hybrid post-quantum encryption, and nearby Bluetooth links are protected by a hybrid post-quantum encrypted tunnel. Messages to people on other Nostr clients use standard NIP-17 (NIP-44 v2) encryption. See [SECURITY.md](SECURITY.md) for cryptographic details.
+- Optional built-in Tor mode (off by default) is available in Settings if you want all online traffic routed through Tor, without ever falling back to a regular connection. Local Bluetooth sync always stays local.
 - Clear all local app data quickly by triple-tapping the Kyrn mark at the top of the Nearby screen (it asks to confirm first), or remove your account anytime in Settings.
 - Kyrn includes no analytics, crash reporting, or ads, and no server holds your account or funds.
 
@@ -59,7 +64,7 @@ Release APKs are built twice from scratch in CI, verified byte-for-byte reproduc
 Verify the published checksums and GitHub attestations for a release:
 
 ```bash
-tools/reproducible-builds/verify-github-release.sh v1.2.1 --no-rebuild
+tools/reproducible-builds/verify-github-release.sh v1.2.2 --no-rebuild
 ```
 
 See [docs/reproducible-builds.md](docs/reproducible-builds.md) for full verification steps and local container rebuilds.
@@ -67,7 +72,7 @@ See [docs/reproducible-builds.md](docs/reproducible-builds.md) for full verifica
 ## Good to know
 
 - Requires Android 10 (API 29) or newer. The interface is in English.
-- Offline Kaspa payments are final only once confirmed on-chain, so treat offline amounts like pocket cash.
+- Offline Kaspa payments are final only once confirmed on-chain, so keep offline amounts small, like pocket cash.
 
 ## Permissions
 

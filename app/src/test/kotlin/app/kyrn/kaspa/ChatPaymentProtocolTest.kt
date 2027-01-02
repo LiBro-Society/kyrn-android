@@ -792,10 +792,10 @@ class ChatPaymentProtocolTest {
         assertNull(verifiedDetail.statusNote)
 
         val stringsFile = listOf(
-            File("src/main/res/values/strings_p5.xml"),
-            File("app/src/main/res/values/strings_p5.xml")
+            File("src/main/res/values/strings_app.xml"),
+            File("app/src/main/res/values/strings_app.xml")
         ).firstOrNull { it.isFile }
-        assertNotNull("Expected strings_p5.xml resource file in app module", stringsFile)
+        assertNotNull("Expected strings_app.xml resource file in app module", stringsFile)
         val doc = DocumentBuilderFactory.newInstance().apply {
             setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
         }.newDocumentBuilder().parse(stringsFile!!)

@@ -7,7 +7,7 @@ body:
     attributes:
       label: Before posting
       options:
-        - label: "I checked existing [open](https://github.com/LiBro-Society/kyrn-android/issues) and [closed](https://github.com/LiBro-Society/kyrn-android/issues?q=is%3Aissue+is%3Aclosed) issues."
+        - label: "I checked existing [open](https://github.com/LiBro-Society/kyrn-android/issues) and [closed](https://github.com/LiBro-Society/kyrn-android/issues?q=is%3Aissue+is%3Aclosed) issues and [discussions](https://github.com/LiBro-Society/kyrn-android/discussions)."
           required: true
   - type: textarea
     id: question

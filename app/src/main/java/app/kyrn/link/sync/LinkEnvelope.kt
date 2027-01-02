@@ -141,6 +141,8 @@ sealed class EnvelopeDetail {
         val result: KaspaHandoffPacket.Result,
         val verifiedReceipts: List<KaspaWitnessReceipt>
     ) : EnvelopeDetail()
+
+    data class PlayEphemeral(val envelope: app.kyrn.play.core.GameEnvelope) : EnvelopeDetail()
 }
 
 sealed class EnvelopeValidationResult {
@@ -159,7 +161,7 @@ object LinkEnvelope {
     const val ENV_PQ_PREKEY_30078: UByte = 0x02u
     const val ENV_NEARBY_POST_KIND1: UByte = 0x03u
     const val ENV_KASPA_HANDOFF_OR_RECEIPT: UByte = 0x04u
-    const val ENV_RESERVED_EVM_HANDOFF: UByte = 0x05u
+    const val ENV_PLAY_EPHEMERAL_05: UByte = 0x05u
     const val ENV_RESERVED_MEDIA_BLOB: UByte = 0x06u
 
     const val KASPA_SUB_HANDOFF: UByte = 0x01u
@@ -167,6 +169,7 @@ object LinkEnvelope {
 
     const val ENV_ID_BYTES = 32
     const val MAX_BODY_BYTES = 32_768
+    const val MAX_PLAY_EPHEMERAL_BODY_BYTES = app.kyrn.play.core.GameWireCodec.MAX_GAME_PAYLOAD_BYTES
     const val BOARD_TAG_VALUE = "kyrn-board"
 
     const val TTL_GIFT_WRAP_SEC = 72L * 3600L
@@ -174,6 +177,7 @@ object LinkEnvelope {
     const val TTL_NEARBY_POST_SEC = 24L * 3600L
     const val TTL_BOARD_OR_DELETION_SEC = 7L * 24L * 3600L
     const val TTL_KASPA_SEC = 24L * 3600L
+    const val TTL_PLAY_EPHEMERAL_SEC = 900L
 
     fun computeEnvelopeId(envType: UByte, body: ByteArray): ByteArray {
         val md = MessageDigest.getInstance("SHA-256")
@@ -284,6 +288,30 @@ object LinkEnvelope {
         )
     }
 
+    fun fromPlayEphemeral(
+        envelope: app.kyrn.play.core.GameEnvelope,
+        createdAtSec: Long,
+        targetPeerId: String? = null
+    ): StoredEnvelope? {
+        val encoded = try {
+            app.kyrn.play.core.GameWireCodec.encode(envelope)
+        } catch (_: Exception) {
+            return null
+        }
+        val body = encoded.toByteArray(Charsets.UTF_8)
+        if (body.isEmpty() || body.size > MAX_PLAY_EPHEMERAL_BODY_BYTES) return null
+        return StoredEnvelope(
+            envType = ENV_PLAY_EPHEMERAL_05,
+            envId = computeEnvelopeId(ENV_PLAY_EPHEMERAL_05, body),
+            priority = EnvelopePriority.TIER_1,
+            createdAtSec = createdAtSec,
+            expiresAtSec = addSaturating(createdAtSec, TTL_PLAY_EPHEMERAL_SEC),
+            body = body,
+            targetPeerId = targetPeerId,
+            noReGossip = true
+        )
+    }
+
     internal fun addSaturating(base: Long, delta: Long): Long =
         if (delta > 0L && base > Long.MAX_VALUE - delta) Long.MAX_VALUE else base + delta
 }
@@ -322,7 +350,7 @@ class LinkEnvelopeValidator(
             return EnvelopeValidationResult.Rejected("Negative envelope timestamp")
         }
 
-        if (envType >= LinkEnvelope.ENV_RESERVED_EVM_HANDOFF) {
+        if (envType >= LinkEnvelope.ENV_RESERVED_MEDIA_BLOB) {
             return EnvelopeValidationResult.SkipReserved(envType)
         }
 
@@ -331,6 +359,7 @@ class LinkEnvelopeValidator(
             LinkEnvelope.ENV_PQ_PREKEY_30078 -> validatePqPrekey(envId, body, nowSec)
             LinkEnvelope.ENV_NEARBY_POST_KIND1 -> validateNearbyPost(envId, body, nowSec)
             LinkEnvelope.ENV_KASPA_HANDOFF_OR_RECEIPT -> validateKaspa(envId, createdAtSec, body, nowSec)
+            LinkEnvelope.ENV_PLAY_EPHEMERAL_05 -> validatePlayEphemeral(envId, createdAtSec, body, nowSec)
             else -> EnvelopeValidationResult.SkipReserved(envType)
         }
     }
@@ -586,6 +615,30 @@ class LinkEnvelopeValidator(
         val parsed = KaspaWitnessReceiptCodec.parseReceiptsTagJson(rawJson)
         if (parsed.size != arr.size()) return null
         return parsed
+    }
+
+    private fun validatePlayEphemeral(
+        envId: ByteArray,
+        createdAtSec: Long,
+        body: ByteArray,
+        nowSec: Long
+    ): EnvelopeValidationResult {
+        if (body.size !in 1..LinkEnvelope.MAX_PLAY_EPHEMERAL_BODY_BYTES) {
+            return EnvelopeValidationResult.Rejected("Play envelope body size out of range")
+        }
+        val decoded = app.kyrn.play.core.GameWireCodec.decodeStrict(body)
+            ?: return EnvelopeValidationResult.Rejected("Malformed Play envelope payload")
+        val clampedTs = minOf(createdAtSec.coerceAtLeast(0L), nowSec.coerceAtLeast(0L))
+        val envelope = StoredEnvelope(
+            envType = LinkEnvelope.ENV_PLAY_EPHEMERAL_05,
+            envId = envId,
+            priority = EnvelopePriority.TIER_1,
+            createdAtSec = clampedTs,
+            expiresAtSec = LinkEnvelope.addSaturating(clampedTs, LinkEnvelope.TTL_PLAY_EPHEMERAL_SEC),
+            body = body,
+            noReGossip = true
+        )
+        return EnvelopeValidationResult.Accepted(envelope, EnvelopeDetail.PlayEphemeral(decoded))
     }
 
     private fun decodeStrictUtf8(bytes: ByteArray): String? = try {

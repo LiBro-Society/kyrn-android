@@ -25,6 +25,7 @@ import app.kyrn.kaspa.core.KaspaUnit
 import app.kyrn.model.ChatMessage
 import app.kyrn.model.DeliveryStatus
 import app.kyrn.service.KyrnNotifier
+import app.kyrn.service.LinkServiceHolder
 import app.kyrn.services.BlockedPeerStore
 import app.kyrn.services.ChatStateHub
 import app.kyrn.services.ContactStore
@@ -400,6 +401,68 @@ class OnlineDmHandler(
         val basePayment = BaseChatPaymentProtocol.parseRumorTags(rumor.tags)
         if (basePayment != null) {
             handleBasePaymentRumor(rumor, senderPubkey, basePayment, ownerPubkeyHex)
+            return
+        }
+
+        if (app.kyrn.play.core.GameWireCodec.hasGameTag(rumor.tags)) {
+            if (rumor.kind != NostrKind.DIRECT_MESSAGE) return
+            val gameEnvelope = app.kyrn.play.core.GameWireCodec.parseRumorTags(rumor.tags) ?: return
+            val canonicalRumorId = rumor.computeEventIdHex()
+            if (seenRumorRing.contains(canonicalRumorId)) return
+            val ownHex = ownerPubkeyHex.trim().lowercase()
+            val pTagSet = rumor.tags.mapNotNull { tag ->
+                if (tag.size >= 2 && tag[0] == "p") {
+                    tag[1].trim().lowercase().takeIf { HEX64.matches(it) }
+                } else {
+                    null
+                }
+            }.toSet()
+            val participants = pTagSet + senderPubkey
+            if (ownHex !in participants || participants.size !in 2..15) return
+            if (participants.size == 2) {
+                if (senderPubkey != ownHex) {
+                    val isAuthorizedRole =
+                        gameEnvelope.game == app.kyrn.play.core.GameKind.IMPOSTOR &&
+                            gameEnvelope.op == app.kyrn.play.core.GameOp.MOVE &&
+                            gameEnvelope.payload["kind"] == app.kyrn.play.impostor.ImpostorProtocol.KIND_ROLE &&
+                            (app.kyrn.play.core.PlayService.isAuthorizedCircleRoleSender(
+                                context = application,
+                                ownerPubkeyHex = ownHex,
+                                senderPubkeyHex = senderPubkey,
+                                sessionId = gameEnvelope.sessionId
+                            ) || CircleService.sharesAcceptedCircleWith(application, ownHex, senderPubkey))
+                    val isAuthorizedWild8sPrivate =
+                        gameEnvelope.game == app.kyrn.play.core.GameKind.WILD_8S &&
+                            gameEnvelope.op == app.kyrn.play.core.GameOp.MOVE &&
+                            (gameEnvelope.payload["kind"] == app.kyrn.play.wild8s.Wild8sProtocol.KIND_HAND_DEAL ||
+                                gameEnvelope.payload["kind"] == app.kyrn.play.wild8s.Wild8sProtocol.KIND_DRAW_CARDS) &&
+                            (app.kyrn.play.core.PlayService.isAuthorizedCirclePrivateDealSender(
+                                context = application,
+                                ownerPubkeyHex = ownHex,
+                                senderPubkeyHex = senderPubkey,
+                                sessionId = gameEnvelope.sessionId
+                            ) || CircleService.sharesAcceptedCircleWith(application, ownHex, senderPubkey))
+                    if (!isAuthorizedRole && !isAuthorizedWild8sPrivate) {
+                        val convKey = "nostr_${senderPubkey.take(16)}"
+                        val conversationId = ContactStore.canonicalConversationId(convKey)
+                        if (RequestGate.blocksReceipt(senderPubkey, convKey, conversationId)) return
+                    }
+                }
+            } else {
+                val circleId = CircleProtocol.computeCircleId(participants) ?: return
+                if (!CircleService.isAcceptedMember(application, ownHex, circleId, senderPubkey)) return
+            }
+            if (clearEpoch.get() != expectedEpoch || FeedAccount.state.value.wiping) return
+            val admitted = app.kyrn.play.core.PlayService.onIncomingNostrRumor(
+                context = application,
+                rumor = rumor,
+                senderPubkeyHex = senderPubkey,
+                ownerPubkeyHex = ownHex,
+                envelope = gameEnvelope
+            )
+            if (admitted) {
+                seenRumorRing.record(canonicalRumorId)
+            }
             return
         }
 
@@ -1101,10 +1164,12 @@ class OnlineDmService private constructor(
                                 }
                             ) {
                                 runCatching {
-                                    GatewayService.shared.enqueueGiftWrapForPeer(
+                                    LinkServiceHolder.enqueueGiftWrapForOwnerLocked(
+                                        context = app,
+                                        expectedOwnerPubkey = ownerPubkeyHex,
                                         peerPubkeyHex = recipientHex,
                                         wrap = event,
-                                        requireNearbyMatch = true
+                                        isOnline = pool.isConnected.value
                                     )
                                 }
                             }

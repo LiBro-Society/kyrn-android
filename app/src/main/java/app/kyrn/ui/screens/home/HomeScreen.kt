@@ -53,6 +53,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
@@ -90,7 +91,8 @@ data class HomeUiState(
     val refreshing: Boolean = false,
     val loadingMore: Boolean = false,
     val canLoadMore: Boolean = false,
-    val circlesUnreadCount: Int = 0
+    val circlesUnreadCount: Int = 0,
+    val playInviteCount: Int = 0
 )
 
 data class HomeActions(
@@ -101,7 +103,8 @@ data class HomeActions(
     val onShowNewPosts: () -> Unit = {},
     val onLoadMore: () -> Unit = {},
     val onPostAction: (postId: String, action: PostAction) -> Unit = { _, _ -> },
-    val onDeleteNearbyPost: (postId: String) -> Unit = {}
+    val onDeleteNearbyPost: (postId: String) -> Unit = {},
+    val onOpenPlay: () -> Unit = {}
 )
 
 private val TopBarHeight = 54.dp
@@ -135,13 +138,15 @@ fun HomeScreen(
         FeedTabs(
             selected = state.tab,
             circlesUnreadCount = state.circlesUnreadCount,
+            playInviteCount = state.playInviteCount,
             onSelect = { tab ->
                 if (tab == state.tab && tab != FeedTab.Circles) {
                     scope.launch { currentFeedListState.animateScrollToItem(0) }
                 } else {
                     on.onTab(tab)
                 }
-            }
+            },
+            onOpenPlay = on.onOpenPlay
         )
         HorizontalDivider(thickness = 1.dp, color = c.line)
         Crossfade(
@@ -268,7 +273,9 @@ private fun LogoMark(onClick: () -> Unit) {
 private fun FeedTabs(
     selected: FeedTab,
     circlesUnreadCount: Int,
-    onSelect: (FeedTab) -> Unit
+    playInviteCount: Int = 0,
+    onSelect: (FeedTab) -> Unit,
+    onOpenPlay: () -> Unit
 ) {
     Row(Modifier.fillMaxWidth()) {
         FeedTabItem(
@@ -293,6 +300,15 @@ private fun FeedTabs(
             onClick = { onSelect(FeedTab.Circles) },
             modifier = Modifier.weight(1f)
         )
+        FeedTabItem(
+            label = stringResource(R.string.play_title),
+            selected = false,
+            barWidth = 44.dp,
+            badgeCount = playInviteCount,
+            onClick = onOpenPlay,
+            role = Role.Button,
+            modifier = Modifier.weight(1f)
+        )
     }
 }
 
@@ -303,7 +319,8 @@ private fun FeedTabItem(
     barWidth: Dp,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    badgeCount: Int = 0
+    badgeCount: Int = 0,
+    role: Role = Role.Tab
 ) {
     val c = AppTheme.colors
     val textColor by animateColorAsState(if (selected) c.text else c.muted, label = "tab-text-color")
@@ -311,7 +328,8 @@ private fun FeedTabItem(
     Box(
         modifier
             .height(TabHeight)
-            .selectable(selected = selected, onClick = onClick, role = Role.Tab),
+            .selectable(selected = selected, onClick = onClick, role = role)
+            .padding(horizontal = 4.dp),
         contentAlignment = Alignment.Center
     ) {
         Row(
@@ -321,7 +339,10 @@ private fun FeedTabItem(
             Text(
                 text = label,
                 style = AppTheme.type.body.copy(fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium),
-                color = textColor
+                color = textColor,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
             )
             if (badgeCount > 0) {
                 Box(

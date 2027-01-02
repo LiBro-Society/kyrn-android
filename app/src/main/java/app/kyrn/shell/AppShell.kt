@@ -521,6 +521,36 @@ private fun ShellContent(chatViewModel: AppCoordinator, meshReady: Boolean) {
 
         val ownAvatarUrl = PostMapping.httpsUrlOrNull(ownParsedProfile?.picture)
         val ownHandle = PostMapping.handleFor(ownParsedProfile, ownPub)
+        val playSessions by app.kyrn.play.core.PlayService.sessions.collectAsState()
+        val playInviteCount = remember(playSessions, ownPub) {
+            app.kyrn.play.core.PlayService.pendingIncomingInvites(playSessions, ownPub).size
+        }
+        LaunchedEffect(ownPub) {
+            if (ownPub.isNotEmpty()) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    app.kyrn.play.core.PlayService.refresh(context)
+                }
+            }
+        }
+        LaunchedEffect(Unit) {
+            app.kyrn.play.core.PlayService.incomingInviteAlert.collect { invite ->
+                if (ShellNavigator.overlay != Overlay.PLAY) {
+                    val isUntrustedBleStranger =
+                        invite.transport == app.kyrn.play.core.GameTransport.NEARBY_BLE &&
+                            ShellNavigator.tab != Tab.NEARBY &&
+                            RequestGate.blocksReceipt(invite.hostPubkey)
+                    if (!isUntrustedBleStranger) {
+                        val senderName = app.kyrn.play.core.GameWireCodec.sanitizeDisplayName(
+                            FeedNetwork.profiles.value[invite.hostPubkey]?.shownName,
+                            invite.hostPubkey
+                        )
+                        ShellToast.show(
+                            context.getString(R.string.play_invite_toast, senderName, invite.game.displayName)
+                        )
+                    }
+                }
+            }
+        }
         val menuState = if (ShellNavigator.drawerOpen && account.hasAccount) {
             val kasLoaded = walletSnapForChatPayments.lastSyncedAtMs > 0L ||
                 drawerKasRefreshDone ||
@@ -568,10 +598,11 @@ private fun ShellContent(chatViewModel: AppCoordinator, meshReady: Boolean) {
                 followersText = menuFollowers?.let { FollowCounts.format(it.count, it.capped) },
                 balanceText = drawerBalanceText,
                 backupPending = !account.backupOpened || !account.walletBackedUp,
-                avatarUrl = ownAvatarUrl
+                avatarUrl = ownAvatarUrl,
+                playInviteCount = playInviteCount
             )
         } else {
-            SideMenuState(ownPub, ownName ?: "", ownHandle, null, null, null, false, ownAvatarUrl)
+            SideMenuState(ownPub, ownName ?: "", ownHandle, null, null, null, false, ownAvatarUrl, playInviteCount)
         }
         var menuFollowListKind by remember { mutableStateOf<FollowListKind?>(null) }
         SideMenu(
@@ -580,6 +611,7 @@ private fun ShellContent(chatViewModel: AppCoordinator, meshReady: Boolean) {
             onClose = { ShellNavigator.drawerOpen = false },
             onProfile = { ShellNavigator.open(Overlay.MY_PROFILE) },
             onWallet = { ShellNavigator.open(Overlay.WALLET) },
+            onPlay = { ShellNavigator.openPlay() },
             onBackup = { ShellNavigator.open(Overlay.BACKUP) },
             onSettings = { ShellNavigator.open(Overlay.SETTINGS) },
             onFollowing = {
@@ -604,6 +636,51 @@ private fun ShellContent(chatViewModel: AppCoordinator, meshReady: Boolean) {
         }
 
         WelcomeSheet(visible = welcomeVisible)
+
+        val shellRadioState by NearbyRadio.state.collectAsState()
+        var lastOnlineForPrompt by remember { mutableStateOf(online) }
+        var showOfflineBtPrompt by remember { mutableStateOf(false) }
+        LaunchedEffect(online, account.hasAccount, welcomeVisible) {
+            val droppedOffline = lastOnlineForPrompt && !online
+            lastOnlineForPrompt = online
+            if (online) {
+                showOfflineBtPrompt = false
+            } else if (droppedOffline && account.hasAccount && !welcomeVisible) {
+                NearbyRadio.onRefresh?.invoke()
+                kotlinx.coroutines.delay(350L)
+                val cur = NearbyRadio.state.value
+                if (!online && cur.isUnavailableForOffline && cur.isFixable) {
+                    showOfflineBtPrompt = true
+                }
+            }
+        }
+        if (showOfflineBtPrompt && !online && shellRadioState.isUnavailableForOffline && shellRadioState.isFixable) {
+            val actionRes = when (shellRadioState) {
+                NearbyRadioState.BLUETOOTH_OFF -> R.string.play_cta_turn_on_bt
+                NearbyRadioState.STOPPED_BY_USER -> R.string.play_cta_turn_on_nearby
+                NearbyRadioState.NEEDS_PERMISSION -> R.string.play_cta_allow_bt
+                NearbyRadioState.LOCATION_OFF -> R.string.play_cta_open_settings
+                else -> R.string.play_cta_turn_on_bt
+            }
+            AlertDialog(
+                onDismissRequest = { showOfflineBtPrompt = false },
+                title = { Text(stringResource(R.string.play_offline_prompt_title)) },
+                text = { Text(stringResource(R.string.play_offline_prompt_body)) },
+                confirmButton = {
+                    Button(onClick = {
+                        showOfflineBtPrompt = false
+                        NearbyRadio.onFix?.invoke()
+                    }) {
+                        Text(stringResource(actionRes))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showOfflineBtPrompt = false }) {
+                        Text(stringResource(R.string.play_offline_prompt_not_now))
+                    }
+                }
+            )
+        }
 
         ShellTipSheetOverlay()
 
@@ -776,6 +853,7 @@ private fun OverlayContent(overlay: Overlay, chatViewModel: AppCoordinator, mesh
             val pId = ShellNavigator.circlePostId
             if (cId != null && pId != null) CircleThreadHost(cId, pId)
         }
+        Overlay.PLAY -> PlayHost()
     }
 }
 

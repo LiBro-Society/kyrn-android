@@ -48,7 +48,7 @@ class LinkSyncFuzzTest {
             val body = ByteArray(bodyLen).also { rng.nextBytes(it) }
             val envId = LinkEnvelope.computeEnvelopeId(envType, body)
             val res = validator.validate(envType, envId, nowSec, body, nowSec)
-            if (envType >= 0x05u) {
+            if (envType >= 0x06u) {
                 assertTrue(res is EnvelopeValidationResult.SkipReserved)
             } else {
                 assertTrue(res is EnvelopeValidationResult.Rejected)

@@ -16,6 +16,8 @@ import app.kyrn.nostr.Nip17Cipher
 import app.kyrn.nostr.RelayPool
 import app.kyrn.nostr.eventSigner
 import app.kyrn.link.sync.LinkEnvelope
+import app.kyrn.service.LinkServiceHolder
+import app.kyrn.service.SyncForegroundService
 import app.kyrn.services.ChatStateHub
 import app.kyrn.shell.ChatPaymentStore
 import app.kyrn.shell.InboxPrefs
@@ -268,8 +270,23 @@ object CircleService {
             val wraps = groupMsg.giftWraps.map { it.second }
             wraps.forEach { wrap -> RelayPool.registerPendingGiftWrap(wrap.id) }
             FeedNetwork.enqueueExternalOutboxEvents(app, wraps)
-            deliverToVerifiedNearbyPeers(owner, groupMsg.giftWraps)
             val relayManager = RelayPool.getInstance(app)
+            val isOnline = relayManager.isConnected.value
+            val offlineColdQueue = !isOnline && !SyncForegroundService.userStoppedNearby
+            deliverToVerifiedNearbyPeers(
+                ownerPubkeyHex = owner,
+                giftWraps = groupMsg.giftWraps,
+                requireNearbyMatch = !offlineColdQueue,
+                enqueueWrap = { pub, wrap ->
+                    LinkServiceHolder.enqueueGiftWrapForOwnerLocked(
+                        context = app,
+                        expectedOwnerPubkey = owner,
+                        peerPubkeyHex = pub,
+                        wrap = wrap,
+                        isOnline = isOnline
+                    )
+                }
+            )
             wraps.forEach { wrap -> relayManager.sendEvent(wrap) }
         }
 
@@ -282,24 +299,34 @@ object CircleService {
         nearbyPeersProvider: () -> List<GatewayService.VerifiedNearbyAccountPeer> = {
             GatewayService.shared.verifiedNearbyAccountPeers()
         },
+        requireNearbyMatch: Boolean = true,
         enqueueWrap: (peerPubkeyHex: String, wrap: NostrEvent) -> Boolean = { pub, wrap ->
-            GatewayService.shared.enqueueGiftWrapForPeer(pub, wrap, requireNearbyMatch = true)
+            GatewayService.shared.enqueueGiftWrapForPeer(
+                pub,
+                wrap,
+                requireNearbyMatch = requireNearbyMatch
+            )
         }
     ): Int {
         val normOwner = ownerPubkeyHex.trim().lowercase()
-        val nearbyPubkeys = try {
-            nearbyPeersProvider()
-                .filter { CircleProtocol.isValidHex64(it.nostrPubkeyHex) }
-                .map { it.nostrPubkeyHex.trim().lowercase() }
-                .toSet()
-        } catch (_: Exception) {
-            return 0
+        val nearbyPubkeys = if (requireNearbyMatch) {
+            try {
+                nearbyPeersProvider()
+                    .filter { CircleProtocol.isValidHex64(it.nostrPubkeyHex) }
+                    .map { it.nostrPubkeyHex.trim().lowercase() }
+                    .toSet()
+            } catch (_: Exception) {
+                return 0
+            }
+        } else {
+            null
         }
-        if (nearbyPubkeys.isEmpty()) return 0
+        if (nearbyPubkeys != null && nearbyPubkeys.isEmpty()) return 0
         var sentCount = 0
         for ((rawTarget, wrap) in giftWraps) {
             val targetPub = rawTarget.trim().lowercase()
-            if (targetPub == normOwner || targetPub !in nearbyPubkeys) continue
+            if (!CircleProtocol.isValidHex64(targetPub) || targetPub == normOwner) continue
+            if (nearbyPubkeys != null && targetPub !in nearbyPubkeys) continue
             val jsonBytes = wrap.toJsonString().toByteArray(Charsets.UTF_8)
             if (jsonBytes.isEmpty() || jsonBytes.size > LinkEnvelope.MAX_BODY_BYTES) continue
             val delivered = try {
@@ -519,6 +546,41 @@ object CircleService {
             _messagesByCircle.value = emptyMap()
             _totalUnreadCount.value = 0
         }
+    }
+
+    fun isAcceptedMember(
+        context: Context,
+        ownerPubkey: String,
+        circleId: String,
+        senderPubkey: String
+    ): Boolean {
+        val owner = ownerPubkey.trim().lowercase()
+        val normCircle = circleId.trim().lowercase()
+        val normSender = senderPubkey.trim().lowercase()
+        if (!CircleProtocol.isValidHex64(owner) ||
+            !CircleProtocol.isValidHex64(normCircle) ||
+            !CircleProtocol.isValidHex64(normSender)
+        ) {
+            return false
+        }
+        val circle = db(context).getCircle(owner, normCircle) ?: return false
+        return circle.accepted && normSender in circle.members
+    }
+
+    fun sharesAcceptedCircleWith(
+        context: Context,
+        ownerPubkey: String,
+        senderPubkey: String
+    ): Boolean {
+        val owner = ownerPubkey.trim().lowercase()
+        val normSender = senderPubkey.trim().lowercase()
+        if (!CircleProtocol.isValidHex64(owner) ||
+            !CircleProtocol.isValidHex64(normSender) ||
+            owner == normSender
+        ) {
+            return false
+        }
+        return db(context).getCircles(owner).any { it.accepted && normSender in it.members }
     }
 
     fun clearOtherOwners(context: Context, keepOwnerPubkey: String?) {

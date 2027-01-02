@@ -213,7 +213,7 @@ class LinkEnvelopeTest {
     @Test
     fun skipsReservedAndRejectsTamperedId() {
         val validator = LinkEnvelopeValidator()
-        for (type in listOf(0x05u, 0x06u, 0x07u, 0x99u)) {
+        for (type in listOf(0x06u, 0x07u, 0x99u)) {
             val t = type.toUByte()
             val body = byteArrayOf(1, 2, 3)
             val id = LinkEnvelope.computeEnvelopeId(t, body)
@@ -224,7 +224,7 @@ class LinkEnvelopeTest {
 
         val body = byteArrayOf(1, 2, 3)
         val badId = ByteArray(32) { 0xEE.toByte() }
-        val badFrame = LinkFrame.Envelope(LinkEnvelope.ENV_RESERVED_EVM_HANDOFF, badId, nowSec, body)
+        val badFrame = LinkFrame.Envelope(LinkEnvelope.ENV_PLAY_EPHEMERAL_05, badId, nowSec, body)
         assertTrue(validator.validate(badFrame, nowSec) is EnvelopeValidationResult.Rejected)
 
         val zId = LinkEnvelope.computeEnvelopeId(0x00u, body)

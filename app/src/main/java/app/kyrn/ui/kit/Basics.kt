@@ -76,12 +76,16 @@ fun PrimaryButton(
         modifier = modifier
             .heightIn(min = 52.dp)
             .clip(RoundedCornerShape(26.dp))
-            .background(if (enabled) c.accent else c.accent.copy(alpha = 0.4f))
+            .background(if (enabled) c.accent else c.surface2)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 24.dp),
         contentAlignment = Alignment.Center
     ) {
-        KaspaInlineText(text, style = AppTheme.type.button, color = c.onAccent)
+        KaspaInlineText(
+            text,
+            style = AppTheme.type.button,
+            color = if (enabled) c.onAccent else c.muted
+        )
     }
 }
 

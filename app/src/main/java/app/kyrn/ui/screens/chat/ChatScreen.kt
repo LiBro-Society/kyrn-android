@@ -149,12 +149,15 @@ data class ChatUiState(
     val headerEnabled: Boolean = true,
     val coinVisible: Boolean = true,
     val canReceive: Boolean = true,
-    val offlineRadioState: NearbyRadioState = NearbyRadioState.READY
+    val offlineRadioState: NearbyRadioState = NearbyRadioState.READY,
+    val playVisible: Boolean = false,
+    val playInviteCount: Int = 0
 )
 
 data class ChatActions(
     val onBack: () -> Unit = {},
     val onOpenProfile: () -> Unit = {},
+    val onOpenPlay: () -> Unit = {},
     val onCoin: () -> Unit = {},
     val onAddPhoto: () -> Unit = {},
     val onRemoveStagedVideo: () -> Unit = {},
@@ -383,6 +386,39 @@ private fun ChatHeader(state: ChatUiState, on: ChatActions) {
                 )
                 if (state.nearbyNow) {
                     Text(stringResource(R.string.l2_nearby_now), style = AppTheme.type.micro, color = c.accent)
+                }
+            }
+        }
+        if (state.playVisible) {
+            Row(
+                Modifier
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(role = Role.Button, onClick = on.onOpenPlay)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                AppIcon(AppIcons.Play, tint = c.accent, size = 14.dp)
+                Text(
+                    text = stringResource(R.string.play_title),
+                    style = AppTheme.type.captionSemi,
+                    color = c.accent
+                )
+                if (state.playInviteCount > 0) {
+                    Box(
+                        Modifier
+                            .clip(CircleShape)
+                            .background(c.accent)
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (state.playInviteCount > 9) "9+" else state.playInviteCount.toString(),
+                            style = AppTheme.type.micro,
+                            color = c.onAccent
+                        )
+                    }
                 }
             }
         }

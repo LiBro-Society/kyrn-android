@@ -7,9 +7,10 @@ Kyrn does not collect, sell, or share your personal data. There is no account si
 ## What is stored on your device
 
 - Your Nostr account key, profile, follow list, Circles, feeds, 7-day local board posts, and direct messages.
-- Local `For You` ranking signals and topic preferences, which never leave your phone and are erased when you remove your account, switch accounts, or clear app data.
+- Local For You ranking signals and topic preferences, which never leave your phone and are erased when you remove your account, switch accounts, or clear app data.
+- Local Kyrn Play game sessions and encrypted win/loss stats (`kyrn_play_sessions.db`), scoped to your account and erased when you reset stats, remove your account, switch accounts, or clear app data.
 - Self-custody wallet state: a single 24-word BIP-39 recovery phrase deriving your Kaspa wallet (`m/44'/111111'/0'/0/0`) and your Base wallet for USDC and ETH (`m/44'/60'/0'/0/0`), along with addresses, balances, payment history, and encrypted records of any funding swaps you start. Your seed and private keys never leave your device.
-- Queued offline Bluetooth envelopes (sealed `kind 1059` messages, signed `kind 30078` post-quantum prekeys, signed `kind 1` nearby posts, and signed Kaspa transactions or witness receipts).
+- Queued offline Bluetooth envelopes (sealed `kind 1059` messages, signed `kind 30078` post-quantum prekeys, signed `kind 1` nearby posts, and signed Kaspa transactions or witness receipts), plus short-lived in-memory Nearby Bluetooth game room frames that expire within 15 minutes and are never written to disk or public feeds.
 - An optional `.kyrnbackup` file, if you choose to export one, storing your Nostr account key and wallet seed encrypted with Argon2id and ChaCha20-Poly1305.
 
 ## Networks your phone talks to
@@ -18,7 +19,7 @@ Depending on what you use, your phone connects directly to the networks below.
 
 ### Offline Bluetooth LE sync
 
-Nearby phones running Kyrn discover each other using rotating anonymous BLE beacons and establish an ephemeral hybrid `X25519 + ML-KEM-768` encrypted L2CAP CoC tunnel before exchanging signed `HELLO` identities or envelope inventories. Direct messages and Circles are end-to-end encrypted, using hybrid post-quantum `pq1:` (`ML-KEM-768` + NIP-44 v2) between Kyrn users and standard NIP-44 v2 for other Nostr clients over NIP-17. When a nearby phone relays sealed envelopes for an offline user, it cannot read sealed messages and cannot alter an already-signed Kaspa transaction.
+Nearby phones running Kyrn discover each other using rotating anonymous BLE beacons and establish an ephemeral hybrid `X25519 + ML-KEM-768` encrypted L2CAP CoC tunnel before exchanging signed `HELLO` identities or envelope inventories. Direct messages, Circles, and DM/Circle game moves are end-to-end encrypted, using hybrid post-quantum `pq1:` (`ML-KEM-768` + NIP-44 v2) between Kyrn users and standard NIP-44 v2 for other Nostr clients over NIP-17. Same-room Nearby Bluetooth game frames stay in memory only, are never re-gossiped to other peers, and never touch public Nostr feeds. When a nearby phone relays sealed envelopes for an offline user, it cannot read sealed messages and cannot alter an already-signed Kaspa transaction.
 
 ### Nostr relays
 

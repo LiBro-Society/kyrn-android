@@ -7,7 +7,7 @@ every canonical byte matches.
 
 Signing remains local: no keystore or signing password is stored in or exposed
 to GitHub Actions. Anyone can reproduce the unsigned artifacts; maintainers
-download the verified CI output, sign the selected GitHub APKs and the Play upload
+download the verified CI output, sign the selected GitHub APKs and the Google Play upload
 AAB locally, then manually publish those exact files.
 
 ## What is pinned
@@ -130,10 +130,10 @@ apksigner verify --verbose --print-certs kyrn-android-universal.apk
 ```
 
 Compare the reported signer certificate SHA-256 with the published release
-signing key fingerprint. A matching certificate proves who signed the APK; the
-checksum, attestation, and local unsigned rebuild establish which source and
-build produced it. A third party cannot recreate the signed bytes without the
-private release key.
+signing key fingerprint. A matching certificate proves the APK was signed with
+the Kyrn release key; the checksum, attestation, and local unsigned rebuild
+establish which source and build produced it. A third party cannot recreate the
+signed bytes without the private release key.
 
 You can also prove that the signed APK contains the same archive entries and
 uncompressed payload bytes as the reproduced unsigned APK:
